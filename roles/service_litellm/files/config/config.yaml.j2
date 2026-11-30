@@ -60,6 +60,18 @@ model_list:
       model: "elevenlabs/*"
       api_key: os.environ/ELEVENLABS_API_KEY
 {% endif %}
+{% if litellm_typesafe_api_key | default('') | length > 0 %}
+  # ---- TypeSafe (Jev) decision models ----
+{# A native decision-model provider from LiteLLM 1.106: a `typesafe/` deployment routes through
+   model_list like any other model, and is called at POST /v1/systemone (System One format) or
+   POST /v1/decisions (OpenAI Decisions format) with `model: <name>` and a virtual key. It is not
+   a chat model, so the wildcard is what makes `typesafe/jev-latest` routable by name; an alias
+   below is what carries per-deployment model_info (supports_box_questions, mode) and headers. #}
+  - model_name: "typesafe/*"
+    litellm_params:
+      model: "typesafe/*"
+      api_key: os.environ/TYPESAFE_API_KEY
+{% endif %}
 {% if litellm_openrouter_api_key | default('') | length > 0 and litellm_openrouter_models | default([]) | length > 0 %}
   # ---- OpenRouter: EXPLICIT entries, in addition to the wildcard above ----
 {# The wildcard routes every OpenRouter model but enumerates NONE of them -- OpenRouter has no
@@ -85,13 +97,20 @@ model_list:
   # touching any consumer. The provider wildcards above stay: they keep every unaliased model
   # routable by name. The key variable follows the model's provider prefix; the role asserts
   # that provider has a key before rendering, since an entry with no key loads and then fails
-  # only at request time.
+  # only at request time. An alias's optional model_info and extra_headers are rendered as
+  # given (JSON is YAML), so a boolean stays a boolean; the role asserts their types first.
 {% for _a in litellm_model_aliases %}
 {% set _prov = _a.model.split('/')[0] %}
   - model_name: "{{ _a.name }}"
     litellm_params:
       model: "{{ _a.model }}"
       api_key: os.environ/{{ _prov | upper }}_API_KEY
+{% if _a.extra_headers is defined %}
+      extra_headers: {{ _a.extra_headers | to_json }}
+{% endif %}
+{% if _a.model_info is defined %}
+    model_info: {{ _a.model_info | to_json }}
+{% endif %}
 {% endfor %}
 {% endif %}
 {% if litellm_ollama_enabled | bool and litellm_ollama_models | default([]) | length > 0 %}

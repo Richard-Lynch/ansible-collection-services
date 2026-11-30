@@ -1,0 +1,31 @@
+---
+# The optional per-alias keys, checked before anything is rendered. Both are passed through to
+# config.yaml as given, so a wrong type is not refused by LiteLLM: it is loaded and then means
+# something else.
+#
+# - model_info.supports_box_questions must be a real boolean. LiteLLM reads the flag as a
+#   boolean and ignores the STRING "true", so a quoted value turns box questions off with no
+#   error anywhere.
+# - every extra_headers value must be a string. An unquoted `true` in YAML is a boolean, and an
+#   HTTP header value is text, so the deployment would fail at request time instead of here.
+#
+# A separate task file so the molecule scenario runs this exact gate, not a copy of it.
+- name: HARD GATE — model_info and extra_headers must be mappings of the right types
+  ansible.builtin.assert:
+    that:
+      - item.model_info is not defined or item.model_info is mapping
+      - >-
+        item.model_info is not defined or item.model_info is not mapping
+        or item.model_info.supports_box_questions is not defined
+        or item.model_info.supports_box_questions is boolean
+      - item.extra_headers is not defined or item.extra_headers is mapping
+      - >-
+        item.extra_headers is not defined or item.extra_headers is not mapping
+        or item.extra_headers.values() | reject('string') | list | length == 0
+    fail_msg: >-
+      alias {{ item.name | default('(unnamed)') }}: model_info must be a mapping whose
+      supports_box_questions, when set, is a boolean (true, not "true": LiteLLM ignores the
+      string), and extra_headers must be a mapping of string values (quote "true").
+    quiet: true
+  loop: "{{ litellm_model_aliases }}"
+  loop_control: {label: "{{ item.name | default('(unnamed)') }}"}

@@ -172,10 +172,13 @@ argument_specs:
         required: false
       litellm_typesafe_api_key:
         description:
-          - TypeSafe AI (Jev) API key. Jev is a PASS-THROUGH upstream, not a chat
-          - 'model: it returns typed decisions from its own endpoint, so it adds no'
-          - model_list entry and does not count towards the at-least-one-provider
-          - gate. Empty string leaves the pass-through route unconfigured.
+          - TypeSafe AI (Jev) API key. Jev returns typed decisions, not chat
+          - completions. A non-empty key renders a typesafe/* model_list deployment
+          - and adds typesafe to the providers an alias may name, so an alias such as
+          - typesafe/jev-latest is served at POST /v1/systemone (System One format)
+          - and POST /v1/decisions (OpenAI Decisions format) with a virtual key; needs
+          - LiteLLM 1.106.0 or later. The key also drives the /typesafe/* pass-through,
+          - which LiteLLM removes in v1.113.0. Empty string configures neither.
         type: str
         required: false
       litellm_ollama_enabled:
@@ -239,7 +242,13 @@ argument_specs:
           - (provider/model, whose provider must have a key configured) and
           - optionally fallback (the name of ANOTHER alias LiteLLM retries on an
           - upstream failure; it must route to a different provider, or the
-          - fallback fails with the thing it is covering). Each renders its own
+          - fallback fails with the thing it is covering). Optional model_info is a
+          - dict rendered as the deployment's model_info (for a decision model,
+          - supports_box_questions, which must be a real boolean since LiteLLM
+          - ignores the string, and mode such as evaluation). Optional extra_headers
+          - is a dict of string header values sent on every request to that
+          - deployment (for example TypeSafe-Danger-Zone-Images, quoted as a
+          - string). Each renders its own
           - model_list entry beside the provider wildcards, which stay. Re-pointing
           - an alias is a one-line change here and no client moves.
         type: list
