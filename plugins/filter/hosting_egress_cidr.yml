@@ -1,0 +1,24 @@
+# Copyright: (c) 2026, Richard Lynch
+# GNU General Public License v3.0+ (see https://www.gnu.org/licenses/gpl-3.0.txt)
+---
+DOCUMENTATION:
+  name: hosting_egress_cidr
+  short_description: An egress grant destination in the form iptables prints it
+  author: Richard Lynch (@Richard-Lynch)
+  description:
+    - Returns the network in prefix form with host bits cleared, so a check that compares the
+      kernel's rules with the grants matches a destination written with host bits or a netmask.
+    - A grant's rules keep the cidr as written; only the comparison uses this form.
+  options:
+    _input:
+      description: An IPv4 address, network or address/netmask.
+      type: str
+      required: true
+EXAMPLES: |
+  - name: Normalise a destination
+    ansible.builtin.debug:
+      msg: "{{ '198.51.100.5/255.255.255.0' | richard_lynch.services.hosting_egress_cidr }}"
+RETURN:
+  _value:
+    description: The network in prefix form, for example C(198.51.100.0/24).
+    type: str

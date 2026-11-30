@@ -141,15 +141,45 @@ registry, pinned by tag or digest.
 ## Egress grants are per app
 
 Each `hosting_egress_allow` entry is a grant to ONE container: `{app, service, subnet, address,
-cidr, ports, tier (default prod), proto (default tcp)}`. `deploy_app` puts the granted app's
-default network on a stable bridge, `hst-a-<app>` (network `<project>_egress`, that subnet, with
-`ip_range` the upper half so a dynamic address can never take the pinned one), and pins `service`
-to `address`. The firewall allows the grant only from that bridge AND that source, so the app's
-other services do not hold it either. An app definition cannot set a network `name`,
-`driver_opts` or `external` (the gate refuses them), so only the platform can put a container on
-that bridge. An incomplete grant is refused, never widened. A grant that matched every bridge
-(`docker0`, `br-+`, `hst-+`) would give every container on the host every grant, so the main
-entrypoint asserts the kernel holds no egress grant on a wildcard bridge.
+tier (default prod)}` plus where it may go, in exactly one of two forms:
+
+```yaml
+# one destination
+- {app: console, service: api, subnet: 203.0.113.0/28, address: 203.0.113.2,
+   cidr: 198.51.100.9/32, ports: [7443, 7444]}          # proto: tcp (default) or udp
+# several destinations
+- app: dynamic-mcp
+  service: api
+  subnet: 203.0.113.16/28
+  address: 203.0.113.18
+  destinations:
+    - {cidr: 198.51.100.9/32, ports: [7443]}
+    - {cidr: 198.51.100.10/32, ports: [4000], proto: tcp}
+```
+
+Both forms in one grant, an empty `destinations`, an unknown key inside a destination, a `cidr`
+that is not an IPv4 network or is `0.0.0.0/0` (a grant opens private destinations; the internet
+needs none), a port that is neither 1-65535 nor a range `N:M`, a `proto` other than `tcp`/`udp`
+(any case) and the same destination twice are all refused. An app holds grants on ONE tier (its
+bridge is named after the app alone), and one grant there; an app that needs several destinations
+lists them in that one grant. Each destination and port becomes one firewall rule, carrying the
+`cidr`, port and `proto` exactly as written, so a single-destination grant renders exactly the
+rules it always has (other keys on it are ignored, as before).
+
+`deploy_app` puts the granted app's default network on a stable bridge (network `<project>_egress`,
+that subnet, with `ip_range` the upper half so a dynamic address can never take the pinned one),
+and pins `service` to `address`. The bridge is `hst-a-<app>` whenever that fits in a Linux
+interface name (15 characters, so an app name of up to 9), and otherwise `hst-h-` plus the first 9
+hex digits of the sha256 of the app name (`dynamic-mcp` gets `hst-h-b6f598ab2`). An existing app's
+bridge therefore never changes, and a hashed bridge can never equal a literal one; two long names
+whose hashes share those digits are refused rather than put on one bridge. The firewall allows the
+grant only from that bridge AND that source, so the app's other services do not hold it either.
+An app definition cannot set a network `name`, `driver_opts` or `external` (the gate refuses
+them), so only the platform can put a container on that bridge. An incomplete grant is refused,
+never widened. A grant that matched every bridge (`docker0`, `br-+`, `hst-+`) would give every
+container on the host every grant, so the main entrypoint asserts the kernel holds no egress grant
+on a wildcard bridge, and that every expected rule (bridge, source, destination, protocol and
+port) is there.
 
 Switching an app to its egress bridge recreates its containers on a new network; the old
 `<project>_default` network is left behind, empty, until removed.

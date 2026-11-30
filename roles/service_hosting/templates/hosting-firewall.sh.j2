@@ -33,8 +33,9 @@ for b in docker0 'br-+' 'hst-+'; do
   $IPT -A HOSTING-FW -i "$b" -d {{ ns }} -p tcp --dport 53 -j RETURN
 done
 {% endfor %}
-{#  Each egress grant is for ONE container: it matches that app's own bridge (hst-a-<app>, its
-    default network, which the platform names and no app definition can join) AND the address the
+{#  Each egress grant is for ONE container: it matches that app's own bridge (hst-a-<app>, or
+    hst-h-<hash> for a name too long for that; its default network, which the platform names and
+    no app definition can join) AND the address the
     platform pins the granted service to on it. Never a wildcard: a grant on br-+/hst-+/docker0 is
     a grant to every container on the host. #}
 {% for rule in hosting_egress_allow | richard_lynch.services.hosting_egress_rules(hosting_tiers) %}

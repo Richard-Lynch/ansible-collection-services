@@ -9,6 +9,20 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.3.0] — 2026-11-30
+
+### Added
+
+- `service_hosting`: an egress grant may list several destinations, `destinations: [{cidr, ports, proto}]`, as an alternative to the top-level `cidr`/`ports`/`proto`, which keeps producing exactly the rules it did. A grant uses exactly one of the two forms; both, neither, or an empty `destinations` is refused. Each destination and port becomes one firewall rule from the same bridge and pinned address, and there is still one grant per app and tier.
+- `service_hosting`: an app whose name is too long for `hst-a-<app>` (over 9 characters, since an interface name holds 15) can now hold an egress grant. Its bridge is `hst-h-` plus the first 9 hex digits of the sha256 of the name. A name that fits keeps `hst-a-<app>` unchanged, a hashed bridge can never equal a literal one, and two names whose hashes collide are refused.
+
+- `hosting_egress_cidr` filter: a grant destination in the form `iptables -S` prints it (prefix form, host bits cleared).
+
+### Changed
+
+- `service_hosting`: a grant whose `cidr` is not an IPv4 network or is `0.0.0.0/0`, whose port is neither 1-65535 nor a range `N:M`, whose `proto` is not `tcp`/`udp` in any case, or which lists the same destination twice is refused instead of rendered. A grant for one app on a second tier is refused: the bridge is named after the app alone, so the two tiers' networks could not both have it. Every grant that renders keeps its `cidr`, port and `proto` exactly as written.
+- `service_hosting`: the main entrypoint's egress HARD GATE matches each expected rule's destination (as iptables prints it) and protocol as well as its bridge, source and port, so with several destinations on one port a rule for one cannot stand in for another's, and a port range is read as an egress rule.
+
 ## [2.2.1] — 2026-11-09
 
 ### Added

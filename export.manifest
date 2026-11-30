@@ -41,6 +41,7 @@ plugins/filter/hermes_toolset_leaves.yml
 plugins/filter/hermes_user_layer_leaves.yml
 plugins/filter/hosting.py
 plugins/filter/hosting_compose.yml
+plugins/filter/hosting_egress_cidr.yml
 plugins/filter/hosting_egress_rules.yml
 plugins/filter/hosting_registry_problems.yml
 plugins/filter/hosting_resolved_violations.yml
@@ -500,5 +501,6 @@ tests/unit/test_hermes_automations.py
 tests/unit/test_hermes_coder.py
 tests/unit/test_hermes_owned_projection.py
 tests/unit/test_hermes_policy.py
+tests/unit/test_hosting_egress.py
 tests/unit/test_mcp_catalogue.py
 tests/unit/test_role_suites.py
