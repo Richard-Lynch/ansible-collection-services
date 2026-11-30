@@ -15,6 +15,7 @@
          + (['gemini'] if (litellm_gemini_api_key | default('') | length > 0) else [])
          + (['openrouter'] if (litellm_openrouter_api_key | default('') | length > 0) else [])
          + (['elevenlabs'] if (litellm_elevenlabs_api_key | default('') | length > 0) else [])
+         + (['typesafe'] if (litellm_typesafe_api_key | default('') | length > 0) else [])
          + (['ollama'] if (litellm_ollama_enabled | bool
                            and (litellm_ollama_models | default([]) | length > 0)) else []) }}
 
@@ -68,12 +69,15 @@
 - name: HARD GATE — at least one upstream provider must be configured
   ansible.builtin.assert:
     that:
-      - litellm__providers_present | length > 0
+      # typesafe is left out: its decision models are not chat models, and the read-back below
+      # needs /v1/models to list something, which a typesafe/* wildcard alone is not shown to do.
+      - litellm__providers_present | difference(['typesafe']) | length > 0
     fail_msg: >-
       No LLM provider resolved, so this proxy would start with an empty model_list and answer
       every request with a routing error. Supply at least one provider key (for example
       litellm_anthropic_api_key), then re-run.
-      Providers checked: anthropic, openai, gemini, openrouter, elevenlabs, ollama.
+      Providers checked: anthropic, openai, gemini, openrouter, elevenlabs, ollama (typesafe alone
+      does not count).
     quiet: true
 
 - name: HARD GATE — every model alias must be well formed, keyed and unique
@@ -94,6 +98,10 @@
       ({{ _provs | default([]) | difference(litellm__providers_present) }}), or has a fallback that
       is not another alias.
     quiet: true
+  when: litellm_model_aliases | default([]) | length > 0
+
+- name: HARD GATE — an alias's optional model_info and extra_headers must be well typed
+  ansible.builtin.include_tasks: _alias_options_gate.yml
   when: litellm_model_aliases | default([]) | length > 0
 
 - name: HARD GATE — a fallback alias must route to a DIFFERENT provider than the alias it covers
@@ -380,6 +388,21 @@
       to route. Expected entries for: {{ litellm__providers_present | join(', ') }}.
       Parse the proxy's own startup log for a rejected model_list entry.
     quiet: true
+
+# An alias is an explicit model_list entry, so /v1/models lists it by name. One that is missing
+# was rejected at load (a decision alias with a bad model_info, say) while the rest still serve.
+- name: HARD GATE — every alias must be among the models LiteLLM loaded
+  vars:
+    _ids: "{{ (litellm__models.content | from_json).get('data', []) | map(attribute='id') | list }}"
+  ansible.builtin.assert:
+    that:
+      - litellm_model_aliases | map(attribute='name') | difference(_ids) | length == 0
+    fail_msg: >-
+      LiteLLM loaded the config but /v1/models does not list the aliases
+      {{ litellm_model_aliases | map(attribute='name') | difference(_ids) }}. Parse the proxy's
+      startup log for the rejected entry.
+    quiet: true
+  when: litellm_model_aliases | default([]) | length > 0
 
 # ---------------------------------------------------------------------------------------
 # The two capabilities that are NOT in model_list get their own read-backs, because neither

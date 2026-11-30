@@ -48,6 +48,13 @@
     litellm_disable_env_credential_login: true
     litellm_open_webui_enable_signup: false
     litellm_open_webui_name: "Example LLM"
+    # A TypeSafe decision alias with both optional keys: a real boolean box flag, a mode, and a
+    # header value quoted as a string. FULL renders it; the alias gate below must accept it.
+    gw_decide_alias:
+      name: gw-decide
+      model: typesafe/jev-latest
+      model_info: {supports_box_questions: true, mode: evaluation}
+      extra_headers: {TypeSafe-Danger-Zone-Images: "true"}
   tasks:
     - name: Ensure a clean render root
       ansible.builtin.file:
@@ -100,6 +107,7 @@
           - { name: gw-default, model: anthropic/example-model-large, fallback: gw-fallback }
           - { name: gw-fallback, model: openai/example-model-fallback }
           - { name: gw-cheap, model: anthropic/example-model-small }
+          - "{{ gw_decide_alias }}"
         # Branding ON: the FULL variant is "every optional thing configured".
         litellm_ui_logo_path: "https://example.com/example-logo.png"
         litellm_ui_logo_path_dark: "/app/branding/logo-dark.png"
@@ -211,3 +219,65 @@
             dest: "{{ render_root }}/owui_replace.json"
             content: "{{ {'merged': litellm__owui_merged, 'changed': litellm__owui_changed} | to_json }}"
             mode: "0644"
+
+    # ---- the alias options gate, run as the ROLE'S OWN task file ---------------------------
+    # One accepted case and two refusals, each recorded for verify.yml. A gate proven only on
+    # input it accepts is indistinguishable from one that accepts everything.
+    - name: Alias gate — a well-typed decision alias passes
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../tasks/_alias_options_gate.yml"
+      vars:
+        litellm_model_aliases: ["{{ gw_decide_alias }}"]
+
+    - name: Alias gate — supports_box_questions as the STRING "true" is refused
+      block:
+        - name: Run the gate on a quoted box flag
+          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../tasks/_alias_options_gate.yml"
+          vars:
+            litellm_model_aliases:
+              - {name: bad-box, model: typesafe/jev-latest, model_info: {supports_box_questions: "true"}}
+        - name: Record that the gate let it through
+          ansible.builtin.set_fact: {_gate_box: accepted}
+      rescue:
+        - name: Record that the gate refused it
+          # Only the gate's own fail_msg from an assertion that EVALUATED false counts: a missing task file or a templating
+          # error inside the assert would also land here.
+          ansible.builtin.set_fact:
+            _gate_box: >-
+              {{ 'refused'
+                 if ansible_failed_task.name is search('model_info and extra_headers')
+                    and (ansible_failed_result.results | default([])
+                         | selectattr('evaluated_to', 'defined')
+                         | selectattr('evaluated_to', 'equalto', false)
+                         | map(attribute='msg') | select('search', 'supports_box_questions, when set')
+                         | list | length > 0)
+                 else 'other failure: ' ~ ansible_failed_task.name }}
+
+    - name: Alias gate — a boolean header value is refused
+      block:
+        - name: Run the gate on an unquoted header value
+          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../tasks/_alias_options_gate.yml"
+          vars:
+            litellm_model_aliases:
+              - {name: bad-header, model: typesafe/jev-latest, extra_headers: {TypeSafe-Danger-Zone-Images: true}}
+        - name: Record that the gate let it through
+          ansible.builtin.set_fact: {_gate_header: accepted}
+      rescue:
+        - name: Record that the gate refused it
+          # Only the gate's own fail_msg from an assertion that EVALUATED false counts: a missing task file or a templating
+          # error inside the assert would also land here.
+          ansible.builtin.set_fact:
+            _gate_header: >-
+              {{ 'refused'
+                 if ansible_failed_task.name is search('model_info and extra_headers')
+                    and (ansible_failed_result.results | default([])
+                         | selectattr('evaluated_to', 'defined')
+                         | selectattr('evaluated_to', 'equalto', false)
+                         | map(attribute='msg') | select('search', 'supports_box_questions, when set')
+                         | list | length > 0)
+                 else 'other failure: ' ~ ansible_failed_task.name }}
+
+    - name: Record the alias gate cases
+      ansible.builtin.copy:
+        dest: "{{ render_root }}/alias_gate.json"
+        content: "{{ {'box': _gate_box, 'header': _gate_header} | to_json }}"
+        mode: "0644"

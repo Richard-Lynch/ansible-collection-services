@@ -9,6 +9,21 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.4.0] — 2026-11-30
+
+### Added
+
+- `service_litellm`: a non-empty `litellm_typesafe_api_key` renders a `typesafe/*` deployment (`api_key: os.environ/TYPESAFE_API_KEY`) and adds `typesafe` to the providers an alias may name, so TypeSafe (Jev) decision models are served natively at `POST /v1/systemone` (System One format) and `POST /v1/decisions` (OpenAI Decisions format) with `model: <alias>` and a virtual key. Requires LiteLLM 1.106.0 or later (1.107.0 for a per-deployment `supports_box_questions`), per LiteLLM's decisions documentation. A TypeSafe key alone does not satisfy the at-least-one-provider gate.
+- `service_litellm`: an alias in `litellm_model_aliases` may carry an optional `model_info` dict (rendered as the deployment's `model_info`) and an optional `extra_headers` dict (rendered as `litellm_params.extra_headers`), each only when present. The role refuses a `model_info.supports_box_questions` that is not a boolean, since LiteLLM ignores the string `"true"`, and an `extra_headers` value that is not a string.
+
+### Changed
+
+- `service_litellm`: the default `litellm_image` is `ghcr.io/berriai/litellm:v1.111.1` (was v1.104.2).
+
+### Deprecated
+
+- `service_litellm`: the `/typesafe/*` pass-through that `TYPESAFE_API_KEY` still drives is removed upstream in LiteLLM v1.113.0. Move callers from `/typesafe/v1/systemone` with the master key to `/v1/systemone` with `model: <alias>` and a virtual key.
+
 ## [2.3.0] — 2026-11-30
 
 ### Added

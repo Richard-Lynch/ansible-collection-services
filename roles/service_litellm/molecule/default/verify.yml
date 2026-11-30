@@ -182,8 +182,9 @@
       ansible.builtin.assert:
         that:
           - (full_config | from_yaml).model_list | map(attribute='model_name') | sort
-            == ['anthropic/*', 'elevenlabs/*', 'gemini/*', 'gw-cheap', 'gw-default',
-                'gw-fallback', 'llama3.1:8b', 'openai/*', 'openrouter/*', 'qwen2.5:14b']
+            == ['anthropic/*', 'elevenlabs/*', 'gemini/*', 'gw-cheap', 'gw-decide', 'gw-default',
+                'gw-fallback', 'llama3.1:8b', 'openai/*', 'openrouter/*', 'qwen2.5:14b',
+                'typesafe/*']
         fail_msg: >-
           With every upstream configured the model_list must carry all of them, INCLUDING the
           elevenlabs wildcard — ElevenLabs is a native provider on this build, so TTS routes
@@ -204,6 +205,40 @@
           - "_fbs == [{'gw-default': ['gw-fallback']}]"
         quiet: true
 
+    - name: "The TypeSafe wildcard and a decision alias render with their key, model_info and headers"
+      vars:
+        _ml: "{{ (full_config | from_yaml).model_list }}"
+        _ts: "{{ _ml | selectattr('model_name', 'equalto', 'typesafe/*') | first }}"
+        _dec: "{{ _ml | selectattr('model_name', 'equalto', 'gw-decide') | first }}"
+        _def: "{{ _ml | selectattr('model_name', 'equalto', 'gw-default') | first }}"
+      ansible.builtin.assert:
+        that:
+          - _ts.litellm_params.model == 'typesafe/*'
+          - _ts.litellm_params.api_key == 'os.environ/TYPESAFE_API_KEY'
+          - _dec.litellm_params.model == 'typesafe/jev-latest'
+          - _dec.litellm_params.api_key == 'os.environ/TYPESAFE_API_KEY'
+          # model_info is a sibling of litellm_params, and the box flag stays a BOOLEAN
+          # (LiteLLM ignores the string "true").
+          - _dec.model_info.supports_box_questions is boolean
+          - _dec.model_info.supports_box_questions
+          - _dec.model_info.mode == 'evaluation'
+          - "'model_info' not in _dec.litellm_params"
+          - "_dec.litellm_params.extra_headers == {'TypeSafe-Danger-Zone-Images': 'true'}"
+          # an alias without the optional keys renders neither
+          - "'model_info' not in _def"
+          - "'extra_headers' not in _def.litellm_params"
+        fail_msg: >-
+          typesafe/* or gw-decide rendered wrongly. Got: {{ _ts }} / {{ _dec }}
+
+    - name: The alias gate accepts a well-typed alias and refuses a string box flag and a boolean header
+      vars:
+        _gate: "{{ lookup('ansible.builtin.file', render_root ~ '/alias_gate.json') | from_json }}"
+      ansible.builtin.assert:
+        that:
+          - _gate.box == 'refused'
+          - _gate.header == 'refused'
+        fail_msg: "Alias gate cases: {{ _gate }}"
+
     - name: "With no aliases declared, MINIMAL renders no alias entry and no fallbacks key"
       ansible.builtin.assert:
         that:
@@ -221,6 +256,7 @@
           - "'gemini/*' not in min_config"
           - "'ollama/' not in min_config"
           - "'elevenlabs' not in min_config"
+          - "'typesafe' not in min_config"
         fail_msg: >-
           A provider with no key must be omitted entirely, not rendered with an empty api_key —
           that loads fine and only fails at request time. Got:
@@ -263,11 +299,9 @@
           - >-
             ('DATABASE_URL=postgresql://litellm' ~ ':' ~ 'molecule-pg-password'
              ~ '@litellm-postgres:5432/litellm') in full_env
-          # TypeSafe (Jev) is a PASS-THROUGH upstream: its key belongs in app.env but it must
-          # NOT appear in config.yaml's model_list, because Jev serves typed decisions from its
-          # own endpoint rather than chat completions.
+          # TypeSafe (Jev): the value goes to app.env, and config.yaml only names the variable.
           - "'TYPESAFE_API_KEY=apikey_molecule-typesafe-placeholder' in full_env"
-          - "'typesafe' not in full_config"
+          - "'apikey_molecule-typesafe-placeholder' not in full_config"
           # the minimal variant must not export an empty-valued provider line
           - "'ANTHROPIC_API_KEY=' in min_env"
           - "'OPENAI_API_KEY=' not in min_env"

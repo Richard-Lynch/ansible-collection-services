@@ -77,7 +77,7 @@ with an empty `model_list` answers every request with a routing error, and that
 is worth failing the play for.
 
 Wildcard model names (`anthropic/*`, `openai/*`, `gemini/*`, `openrouter/*`,
-`elevenlabs/*`) are used per provider, so a new upstream model is usable the day
+`elevenlabs/*`, `typesafe/*`) are used per provider, so a new upstream model is usable the day
 it ships with no config change. Ollama is listed explicitly because Ollama has
 no wildcard support.
 
@@ -98,6 +98,68 @@ one-line inventory change and no client moves. The role refuses an alias whose
 provider has no key, and a `fallback` that is not another alias on a
 **different** provider (a fallback on the same provider fails with the thing it
 covers).
+
+An alias may also carry two optional keys, each rendered into its own
+deployment only when present:
+
+| key             | type                  | rendered as                                             |
+| --------------- | --------------------- | ------------------------------------------------------- |
+| `model_info`    | dict, passed as given | the deployment's `model_info` (beside `litellm_params`) |
+| `extra_headers` | dict of string values | `litellm_params.extra_headers`, sent on every request   |
+
+Both are written into `config.yaml` in clear text, so never put a credential
+in `extra_headers`; provider keys belong in the `os.environ/` references the
+role already renders.
+
+The role refuses a `model_info.supports_box_questions` that is not a real
+boolean (LiteLLM ignores the string `"true"`, so a quoted flag turns box
+questions off silently) and an `extra_headers` value that is not a string (an
+unquoted `true` in YAML is a boolean, and a header value is text).
+
+### TypeSafe (Jev) decision models
+
+`litellm_typesafe_api_key` renders a `typesafe/*` deployment and lets an alias
+name a `typesafe/` model. Jev returns typed decisions (a probability, a choice,
+a score) rather than chat completions, and LiteLLM (1.106.0 or later) serves
+them through `model_list` like any other model:
+
+- `POST /v1/systemone` takes the System One request format;
+- `POST /v1/decisions` takes the OpenAI Decisions format;
+
+each with `model: <alias>` and a **virtual key**, not the master key. A typical
+alias:
+
+```yaml
+litellm_model_aliases:
+  - name: decide
+    model: typesafe/jev-latest
+    model_info:
+      supports_box_questions: true  # a boolean; needs LiteLLM 1.107.0 or later
+      mode: evaluation  # also lists the model in the Decisions playground
+    extra_headers:
+      TypeSafe-Danger-Zone-Images: "true"  # needed for images and box questions
+```
+
+Set `supports_box_questions` explicitly on **every** deployment of a given
+model: a deployment without the flag can inherit it from a sibling. The flag
+alone does not add the `TypeSafe-Danger-Zone-Images` header, which TypeSafe
+needs for images and box questions, so set both.
+
+Decision options (`model_info`, `extra_headers`) are set **per alias**; the
+bare `typesafe/*` wildcard carries none, so call decision models **through an
+alias**: `model: typesafe/jev-latest` sent directly
+gets neither the box flag nor the image header. Note also that Open WebUI talks
+to the gateway with the master key, so a decision alias appears in its chat
+model picker and fails if chosen there: it is not a chat model. A `typesafe/*`
+key on its own does not satisfy the at-least-one-provider gate.
+
+Version thresholds are from LiteLLM's decisions documentation
+(docs.litellm.ai/docs/decisions).
+
+The same key also drives LiteLLM's older `/typesafe/*` pass-through (called with
+the master key). **LiteLLM removes that pass-through in v1.113.0**, after which
+it answers 404. To migrate a caller, change `/typesafe/v1/systemone` to
+`/v1/systemone` with `model: <alias>` and a virtual key.
 
 ### Ollama is wired but OFF by default
 

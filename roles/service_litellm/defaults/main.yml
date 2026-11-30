@@ -18,10 +18,11 @@ litellm_network: litellm
 # Upstream litellm's own compose ships `docker.litellm.ai/berriai/litellm:main-stable`, a
 # FLOATING tag, which is why this pins an explicit release from the ghcr mirror instead.
 #
-# The TypeSafe AI (Jev) pass-through route (/typesafe/*) exists from LiteLLM v1.101.6
-# (litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py registers
-# "/typesafe/{endpoint:path}"); an older pin answers 404 there even with a valid key.
-litellm_image: "ghcr.io/berriai/litellm:v1.104.2"
+# TypeSafe AI (Jev) decision deployments (`typesafe/` in model_list, served at /v1/systemone and
+# /v1/decisions) need LiteLLM >= 1.106.0, and a per-deployment supports_box_questions flag needs
+# >= 1.107.0. The older /typesafe/* pass-through still answers on this pin and is removed
+# upstream in v1.113.0.
+litellm_image: "ghcr.io/berriai/litellm:v1.111.1"
 litellm_postgres_image: "postgres:16.4-alpine"
 litellm_open_webui_image: "ghcr.io/open-webui/open-webui:v0.11.4"
 
@@ -74,11 +75,11 @@ litellm_brave_search_tool_name: "brave-search"
 litellm_mcp_context7_enabled: false
 litellm_mcp_context7_url: "https://mcp.context7.com/mcp"
 
-# TypeSafe AI (Jev) is a PASS-THROUGH upstream, listed apart from the providers above because it
-# is a different KIND of thing: Jev returns typed decisions (a probability, a choice, a score)
-# from its own /v1/systemone endpoint, not chat completions. LiteLLM proxies it at /typesafe/*
-# and it adds no model_list entry -- so it neither appears in /v1/models nor satisfies the role's
-# at-least-one-provider gate. Setting the key IS the configuration.
+# TypeSafe AI (Jev) returns typed decisions (a probability, a choice, a score), not chat
+# completions. A non-empty key renders a `typesafe/*` deployment and lets an alias point at
+# typesafe/<model>; clients call POST /v1/systemone (System One format) or POST /v1/decisions
+# (OpenAI Decisions format) with `model: <alias>` and a virtual key. The key also drives the
+# /typesafe/* pass-through, which LiteLLM removes in v1.113.0.
 litellm_typesafe_api_key: ""
 
 # Ollama is wired but OFF: a rendered entry with no Ollama host behind it would advertise models
