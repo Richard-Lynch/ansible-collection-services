@@ -297,7 +297,8 @@
 - name: HARD GATE — every egress grant is pinned to one container (its bridge AND its address), none on a wildcard
   # A grant matched on docker0/br-+/hst-+ is a grant to EVERY container on the guest. Each expected
   # rule is matched on its destination and protocol too: one grant may carry several destinations
-  # on the same port, and a rule for one of them must not stand in for another's.
+  # on the same port, and a rule for one of them must not stand in for another's. The destination
+  # is compared as iptables prints it (prefix form, host bits cleared), a port may be a range N:M.
   ansible.builtin.assert:
     that:
       - _wild | length == 0
@@ -309,7 +310,7 @@
     quiet: true
   vars:
     _egress_lines: >-
-      {{ _hosting_fw_rules.results[1].stdout_lines | select('search', ' --dport [0-9]+ -j RETURN')
+      {{ _hosting_fw_rules.results[1].stdout_lines | select('search', ' --dport [0-9:]+ -j RETURN')
          | reject('search', ' --dport 53 ') | list }}
     _wild: "{{ _egress_lines | select('search', ' -i (docker0|br-[+]|hst-[+]) ') | list }}"
     _unpinned: "{{ _egress_lines | reject('search', ' -s [0-9.]+/32 ') | list }}"
@@ -317,8 +318,8 @@
     _missing_json: >-
       {% set out = [] %}
       {% for r in hosting_egress_allow | richard_lynch.services.hosting_egress_rules(hosting_tiers) %}
-      {%   set dst = r.cidr if '/' in (r.cidr | string) else r.cidr ~ '/32' %}
-      {%   set hits = _egress_lines | select('search', ' -s ' ~ r.source ~ '/32 ') | select('search', ' -d ' ~ (dst | regex_escape) ~ ' ') | select('search', ' -i ' ~ r.bridge ~ ' ') | select('search', ' -p ' ~ r.proto ~ ' ') | select('search', ' --dport ' ~ r.port ~ ' ') | list %}
+      {%   set dst = r.cidr | richard_lynch.services.hosting_egress_cidr %}
+      {%   set hits = _egress_lines | select('search', ' -s ' ~ (r.source | regex_escape) ~ '/32 ') | select('search', ' -d ' ~ (dst | regex_escape) ~ ' ') | select('search', ' -i ' ~ (r.bridge | regex_escape) ~ ' ') | select('search', ' -p ' ~ (r.proto | lower) ~ ' ') | select('search', ' --dport ' ~ r.port ~ ' ') | list %}
       {%   if hits | length == 0 %}{% set _ = out.append(r.app ~ '/' ~ r.service ~ ' ' ~ r.source ~ ' -> ' ~ r.cidr ~ ':' ~ r.port) %}{% endif %}
       {% endfor %}
       {{ out | to_json }}

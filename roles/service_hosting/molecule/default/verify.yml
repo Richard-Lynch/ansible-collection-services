@@ -124,6 +124,7 @@
         - {id: address-in-dynamic-range, grant: {app: c, service: api, subnet: 203.0.113.0/28, address: 203.0.113.10, cidr: 198.51.100.9/32, ports: [7443]}, expect: "lower half"}
         - {id: subnet-too-small, grant: {app: c, service: api, subnet: 203.0.113.0/30, address: 203.0.113.2, cidr: 198.51.100.9/32, ports: [7443]}, expect: "smaller than a /29"}
         - {id: both-forms, grant: {app: c, service: api, subnet: 203.0.113.0/28, address: 203.0.113.2, cidr: 198.51.100.9/32, ports: [7443], destinations: [{cidr: 198.51.100.10/32, ports: [4000]}]}, expect: "use one form"}
+        - {id: everything, grant: {app: c, service: api, subnet: 203.0.113.0/28, address: 203.0.113.2, cidr: 0.0.0.0/0, ports: [7443]}, expect: "every address"}
         - {id: empty-destinations, grant: {app: c, service: api, subnet: 203.0.113.0/28, address: 203.0.113.2, destinations: []}, expect: "non-empty list"}
       loop_control: {label: "{{ item.id }}"}
 

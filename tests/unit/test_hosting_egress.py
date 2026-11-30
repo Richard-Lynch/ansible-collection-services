@@ -21,6 +21,7 @@ from hosting import (  # noqa: E402
     BRIDGE_MAX,
     hosting_app_bridge,
     hosting_compose,
+    hosting_egress_cidr,
     hosting_egress_rules,
 )
 
@@ -129,10 +130,18 @@ def test_two_long_names_on_one_bridge_are_refused():
     _refused([a, b], "both make bridge")
 
 
-def test_the_same_app_on_two_tiers_is_not_a_collision():
-    dev = _grant(tier="dev")
-    rules = hosting_egress_rules([dev, _grant()], TIERS)
-    assert {r["bridge"] for r in rules} == {"hst-a-console"}
+def test_the_same_app_on_two_tiers_is_refused():
+    # The bridge is named after the app alone, so two tiers' networks would ask for one bridge.
+    _refused([_grant(tier="dev"), _grant()], "holds grants on ONE tier")
+
+
+def test_one_app_per_tier_on_two_tiers_is_accepted():
+    other = _grant(app="other", tier="dev", subnet="203.0.113.16/28", address="203.0.113.18")
+    rules = hosting_egress_rules([other, _grant()], TIERS)
+    assert {(r["app"], r["tier"], r["bridge"]) for r in rules} == {
+        ("other", "dev", "hst-a-other"),
+        ("console", "prod", "hst-a-console"),
+    }
 
 
 def test_a_long_name_holds_a_grant():
@@ -175,6 +184,52 @@ def test_the_flat_form_and_one_destination_give_the_same_rules():
         destinations=[{"cidr": "198.51.100.9/32", "ports": [7443, 7444]}],
     )
     assert hosting_egress_rules([one], TIERS) == hosting_egress_rules([FLAT], TIERS)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"comment": "kept as before: an extra key on a single-destination grant"},
+        {"cidr": "198.51.100.5/24"},
+        {"cidr": "198.51.100.0/255.255.255.0"},
+        {"ports": ["7000:7010"]},
+        {"ports": "8080"},
+        {"proto": "TCP"},
+    ],
+)
+def test_a_legacy_grant_that_rendered_before_renders_exactly_as_before(extra):
+    # 2.2.1 copied cidr, port and proto into the rule untouched and ignored any other key; that
+    # stays so, so a grant written for it renders the same firewall script.
+    g = _grant(**extra)
+    ports = g["ports"] if isinstance(g["ports"], list) else [g["ports"]]
+    assert hosting_egress_rules([g], TIERS) == [
+        {
+            "app": "console",
+            "service": "api",
+            "tier": "prod",
+            "bridge": "hst-a-console",
+            "subnet": "203.0.113.0/28",
+            "ip_range": "203.0.113.8/29",
+            "source": "203.0.113.2",
+            "cidr": g["cidr"],
+            "port": port,
+            "proto": g.get("proto", "tcp"),
+        }
+        for port in ports
+    ]
+
+
+@pytest.mark.parametrize(
+    "cidr, printed",
+    [
+        ("198.51.100.9/32", "198.51.100.9/32"),
+        ("198.51.100.9", "198.51.100.9/32"),
+        ("198.51.100.5/24", "198.51.100.0/24"),
+        ("198.51.100.0/255.255.255.0", "198.51.100.0/24"),
+    ],
+)
+def test_the_gate_compares_a_destination_as_iptables_prints_it(cidr, printed):
+    assert hosting_egress_cidr(cidr) == printed
 
 
 def test_a_scalar_port_and_udp_still_work_in_the_flat_form():
@@ -254,10 +309,15 @@ def test_an_empty_or_malformed_destinations_is_refused(dests):
             {"cidr": "198.51.100.10/32", "ports": [4000], "port": 1},
             "unknown key(s) port",
         ),
-        ({"cidr": "198.51.100.10/24", "ports": [4000]}, "has host bits set"),
+        ({"cidr": "0.0.0.0/0", "ports": [4000]}, "is every address"),
+        ({"cidr": "198.51.100.10/0", "ports": [4000]}, "is every address"),
+        ({"cidr": "not-an-address", "ports": [4000]}, "cidr"),
         ({"cidr": "2001:db8::/64", "ports": [4000]}, "not IPv4"),
-        ({"cidr": "198.51.100.10/32", "ports": [0]}, "not 1-65535"),
-        ({"cidr": "198.51.100.10/32", "ports": ["4000-4010"]}, "not 1-65535"),
+        ({"cidr": "198.51.100.10/32", "ports": [0]}, "is not a port"),
+        ({"cidr": "198.51.100.10/32", "ports": [65536]}, "is not a port"),
+        ({"cidr": "198.51.100.10/32", "ports": ["4000-4010"]}, "is not a port"),
+        ({"cidr": "198.51.100.10/32", "ports": ["4010:4000"]}, "is not a port"),
+        ({"cidr": "198.51.100.10/32", "ports": [True]}, "is not a port"),
         (
             {"cidr": "198.51.100.10/32", "ports": [4000], "proto": "icmp"},
             "proto 'icmp'",
@@ -284,12 +344,28 @@ def test_a_second_grant_for_the_same_app_and_tier_is_refused():
     _refused([FLAT, _grant(cidr="198.51.100.10/32")], "one grant per app and tier")
 
 
-def test_an_unknown_grant_key_is_refused():
-    # A misspelt `destinations` must not be read as a grant with no destination at all.
-    _refused(
-        [_grant(destination=[{"cidr": "198.51.100.10/32", "ports": [4000]}])],
-        "unknown key(s) destination",
-    )
+def test_a_legacy_grant_to_everything_is_refused():
+    _refused([_grant(cidr="0.0.0.0/0")], "is every address")
+
+
+def test_a_misspelt_destinations_is_not_a_grant_with_no_destination():
+    # Extra keys are ignored on the single-destination form (as before), so a grant whose only
+    # destination is under a misspelt key has no destination at all, and is refused for that.
+    g = _grant(cidr=None, ports=None, destination=[{"cidr": "198.51.100.10/32", "ports": [4000]}])
+    _refused([g], "lacks cidr, ports")
+
+
+def test_a_destination_with_host_bits_or_a_netmask_is_accepted():
+    g = copy.deepcopy(MULTI)
+    g["destinations"] = [
+        {"cidr": "198.51.100.5/24", "ports": [4000]},
+        {"cidr": "192.0.2.0/255.255.255.0", "ports": ["7000:7010"], "proto": "UDP"},
+    ]
+    rules = hosting_egress_rules([g], TIERS)
+    assert [(r["cidr"], r["port"], r["proto"]) for r in rules] == [
+        ("198.51.100.5/24", 4000, "tcp"),
+        ("192.0.2.0/255.255.255.0", "7000:7010", "UDP"),
+    ]
 
 
 def test_a_refused_grant_is_never_partly_applied():

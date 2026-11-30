@@ -560,9 +560,31 @@ BRIDGE_MAX = 15  # IFNAMSIZ - 1: the kernel refuses a longer interface name
 BRIDGE_PREFIX = "hst-a-"  # an app's bridge, named after the app when the name fits
 BRIDGE_HASHED_PREFIX = "hst-h-"  # ...and after a hash of it when it does not
 BRIDGE_HASH_LEN = BRIDGE_MAX - len(BRIDGE_HASHED_PREFIX)
-GRANT_KEYS = frozenset({"app", "service", "address", "subnet", "tier", "cidr", "ports", "proto"})
 DESTINATION_KEYS = frozenset({"cidr", "ports", "proto"})
 PROTOS = ("tcp", "udp")
+_PORT_SPEC = re.compile(r"\A([0-9]{1,5})(?::([0-9]{1,5}))?\Z")
+
+
+def hosting_egress_cidr(cidr):
+    """A grant destination as `iptables -S` prints it: the network in prefix form.
+
+    A grant's rule keeps the cidr exactly as written (so the script it renders never changes), but
+    iptables reports host bits cleared and a netmask as a prefix length, so a check that compares
+    the kernel's rules with the grants compares this form.
+    """
+    return str(ipaddress.ip_network(str(cidr), strict=False))
+
+
+def _port_problem(port):
+    """Why `port` is not a --dport value (N, or a range N:M), or None."""
+    m = None if isinstance(port, bool) else _PORT_SPEC.match(str(port))
+    if not m:
+        return "port %r is not a port (1-65535) or a range N:M" % (port,)
+    lo = int(m.group(1))
+    hi = int(m.group(2)) if m.group(2) else lo
+    if not (1 <= lo <= hi <= 65535):
+        return "port %r is not a port (1-65535) or a range N:M" % (port,)
+    return None
 
 
 def hosting_app_bridge(app_name):
@@ -616,27 +638,33 @@ def _grant_destinations(g, where):
                 "refused" % (dw, ", ".join(missing))
             )
             continue
+        # Host bits and netmask form are accepted (iptables masks them), but the destination must
+        # be an IPv4 network, and never everything: a grant is an exception into the blocked
+        # private ranges, and the internet is open without one.
         try:
-            net = ipaddress.ip_network(str(cidr), strict=True)
+            net = ipaddress.ip_network(str(cidr), strict=False)
         except ValueError as exc:
             problems.append("%s: cidr %s" % (dw, exc))
             continue
         if net.version != 4:
             problems.append("%s: cidr %s is not IPv4 (the firewall is iptables)" % (dw, cidr))
             continue
-        if proto not in PROTOS:
+        if net.prefixlen == 0:
+            problems.append(
+                "%s: cidr %s is every address; a grant names the private destinations it opens"
+                % (dw, cidr)
+            )
+            continue
+        if str(proto).lower() not in PROTOS:
             problems.append("%s: proto %r is not one of %s" % (dw, proto, ", ".join(PROTOS)))
             continue
         plist = ports if isinstance(ports, list) else [ports]
         for port in plist:
-            if (
-                isinstance(port, bool)
-                or not re.match(r"\A[0-9]{1,5}\Z", str(port))
-                or not (1 <= int(str(port)) <= 65535)
-            ):
-                problems.append("%s: port %r is not 1-65535" % (dw, port))
+            bad = _port_problem(port)
+            if bad:
+                problems.append("%s: %s" % (dw, bad))
                 continue
-            key = (str(net), int(str(port)), proto)
+            key = (str(net), str(port), str(proto).lower())
             if key in seen:
                 problems.append("%s: %s:%s/%s is listed twice" % (dw, cidr, port, proto))
                 continue
@@ -659,16 +687,12 @@ def hosting_egress_rules(grants, tiers):
     rather than widened back to the host. One rule per (destination, port), in grant order.
     """
     out, problems, seen = [], [], set()
-    bridges = {}
+    bridges, app_tiers = {}, {}
     tier_bridges = {t.get("bridge") for t in (tiers or {}).values() if isinstance(t, dict)}
     for i, g in enumerate(grants or []):
         where = "hosting_egress_allow[%d]" % i
         if not isinstance(g, dict):
             problems.append("%s is not a mapping" % where)
-            continue
-        unknown = sorted(set(g) - GRANT_KEYS - {"destinations"})
-        if unknown:
-            problems.append("%s has unknown key(s) %s" % (where, ", ".join(unknown)))
             continue
         missing = [k for k in ("app", "service", "address", "subnet") if not g.get(k)]
         if "destinations" not in g:
@@ -718,6 +742,13 @@ def hosting_egress_rules(grants, tiers):
             problems.append(
                 "%s: address %s must be in the lower half of %s (%s), past the gateway"
                 % (where, addr, net, lower)
+            )
+            continue
+        if app_tiers.setdefault(g["app"], tier) != tier:
+            problems.append(
+                "%s: app %r already holds a grant on tier %r; an app holds grants on ONE tier, "
+                "because its bridge is named after the app alone and two tiers' networks cannot "
+                "share it" % (where, g["app"], app_tiers[g["app"]])
             )
             continue
         if (g["app"], tier) in seen:
@@ -953,6 +984,7 @@ class FilterModule(object):
             "hosting_target_refusals": hosting_target_refusals,
             "hosting_registry_problems": hosting_registry_problems,
             "hosting_egress_rules": _ansible_egress_rules,
+            "hosting_egress_cidr": hosting_egress_cidr,
         }
 
 

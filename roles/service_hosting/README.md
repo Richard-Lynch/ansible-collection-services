@@ -157,11 +157,14 @@ tier (default prod)}` plus where it may go, in exactly one of two forms:
     - {cidr: 198.51.100.10/32, ports: [4000], proto: tcp}
 ```
 
-Both forms in one grant, an empty `destinations`, an unknown key, a `cidr` that is not an IPv4
-network, a port outside 1-65535, a `proto` other than `tcp`/`udp` and the same destination twice
-are all refused. There is one grant per app and tier; an app that needs several destinations lists
-them in that one grant. Each destination and port becomes one firewall rule; the single-destination
-form produces exactly the rules it always has.
+Both forms in one grant, an empty `destinations`, an unknown key inside a destination, a `cidr`
+that is not an IPv4 network or is `0.0.0.0/0` (a grant opens private destinations; the internet
+needs none), a port that is neither 1-65535 nor a range `N:M`, a `proto` other than `tcp`/`udp`
+(any case) and the same destination twice are all refused. An app holds grants on ONE tier (its
+bridge is named after the app alone), and one grant there; an app that needs several destinations
+lists them in that one grant. Each destination and port becomes one firewall rule, carrying the
+`cidr`, port and `proto` exactly as written, so a single-destination grant renders exactly the
+rules it always has (other keys on it are ignored, as before).
 
 `deploy_app` puts the granted app's default network on a stable bridge (network `<project>_egress`,
 that subnet, with `ip_range` the upper half so a dynamic address can never take the pinned one),
