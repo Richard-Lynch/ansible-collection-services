@@ -120,12 +120,16 @@ argument_specs:
         description:
           - 'Exceptions to the container egress block, each a GRANT TO ONE CONTAINER: app, service (the'
           - compose service granted), subnet (at least a /29, for the app's own network), address (the
-          - service's pinned address, in the lower half of subnet, past the gateway), cidr and ports
-          - (where it may go), and optionally tier (default prod) and proto (default tcp). The app's
-          - default network goes on a stable bridge named hst-a- plus the app name with that subnet,
-          - the service is pinned to address, and the firewall allows the grant from that bridge AND
-          - that source only, so no other container holds it. An incomplete grant is refused. DNS to
-          - the guest's own resolvers is always allowed.
+          - service's pinned address, in the lower half of subnet, past the gateway), optionally tier
+          - '(default prod), and where it may go in exactly ONE of two forms: cidr, ports and'
+          - optionally proto (default tcp); or destinations, a non-empty list of mappings each with
+          - cidr, ports and optionally proto (default tcp). Both forms, or neither, is refused, as is
+          - an unknown key. One grant per app and tier. The app's default network goes on a stable
+          - bridge named hst-a- plus the app name when that fits in 15 characters, else hst-h- plus
+          - the first 9 hex digits of the sha256 of the app name (two apps on one bridge are
+          - refused), with that subnet; the service is pinned to address, and the firewall allows
+          - each destination from that bridge AND that source only, so no other container holds it.
+          - An incomplete grant is refused. DNS to the guest's own resolvers is always allowed.
           - REQUIRED with no default (estate configuration; an empty list grants nothing). Being
           - "required also keeps the caller's value on a repeat call of the role in one play: the"
           - deploy play runs assert_target first, and a defaulted option is rebound to its default
@@ -280,12 +284,16 @@ argument_specs:
         description:
           - 'Exceptions to the container egress block, each a GRANT TO ONE CONTAINER: app, service (the'
           - compose service granted), subnet (at least a /29, for the app's own network), address (the
-          - service's pinned address, in the lower half of subnet, past the gateway), cidr and ports
-          - (where it may go), and optionally tier (default prod) and proto (default tcp). The app's
-          - default network goes on a stable bridge named hst-a- plus the app name with that subnet,
-          - the service is pinned to address, and the firewall allows the grant from that bridge AND
-          - that source only, so no other container holds it. An incomplete grant is refused. DNS to
-          - the guest's own resolvers is always allowed.
+          - service's pinned address, in the lower half of subnet, past the gateway), optionally tier
+          - '(default prod), and where it may go in exactly ONE of two forms: cidr, ports and'
+          - optionally proto (default tcp); or destinations, a non-empty list of mappings each with
+          - cidr, ports and optionally proto (default tcp). Both forms, or neither, is refused, as is
+          - an unknown key. One grant per app and tier. The app's default network goes on a stable
+          - bridge named hst-a- plus the app name when that fits in 15 characters, else hst-h- plus
+          - the first 9 hex digits of the sha256 of the app name (two apps on one bridge are
+          - refused), with that subnet; the service is pinned to address, and the firewall allows
+          - each destination from that bridge AND that source only, so no other container holds it.
+          - An incomplete grant is refused. DNS to the guest's own resolvers is always allowed.
           - REQUIRED with no default (estate configuration; an empty list grants nothing). Being
           - "required also keeps the caller's value on a repeat call of the role in one play: the"
           - deploy play runs assert_target first, and a defaulted option is rebound to its default

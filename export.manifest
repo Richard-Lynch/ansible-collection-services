@@ -500,5 +500,6 @@ tests/unit/test_hermes_automations.py
 tests/unit/test_hermes_coder.py
 tests/unit/test_hermes_owned_projection.py
 tests/unit/test_hermes_policy.py
+tests/unit/test_hosting_egress.py
 tests/unit/test_mcp_catalogue.py
 tests/unit/test_role_suites.py

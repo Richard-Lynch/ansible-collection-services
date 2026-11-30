@@ -9,10 +9,14 @@ DOCUMENTATION:
     - Turns egress grants into firewall rules that allow traffic only from the app's own bridge
       and the one service address the grant names, so a grant never extends to another app or the
       app's other services.
+    - A grant names where it may go either with top-level C(cidr), C(ports) and C(proto), or with
+      C(destinations), a non-empty list of C({cidr, ports, proto}); exactly one of the two.
+    - The app's bridge is C(hst-a-<app>) when that fits in 15 characters, else C(hst-h-) plus the
+      first 9 hex digits of the sha256 of the app name.
     - Raises an error for an incomplete or conflicting grant rather than widening it.
   options:
     _input:
-      description: Grants, each C({app, service, address, subnet, cidr, ports, tier, proto}).
+      description: Grants, each C({app, service, address, subnet, tier}) plus C({cidr, ports, proto}) or C(destinations).
       type: list
       elements: dict
       required: true
@@ -26,6 +30,6 @@ EXAMPLES: |
       msg: "{{ grants | richard_lynch.services.hosting_egress_rules(tiers) }}"
 RETURN:
   _value:
-    description: One rule per grant and port.
+    description: One rule per grant, destination and port, in order.
     type: list
     elements: dict

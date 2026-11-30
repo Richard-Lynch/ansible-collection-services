@@ -123,6 +123,8 @@
         - {id: gateway-address, grant: {app: c, service: api, subnet: 203.0.113.0/28, address: 203.0.113.1, cidr: 198.51.100.9/32, ports: [7443]}, expect: "past the gateway"}
         - {id: address-in-dynamic-range, grant: {app: c, service: api, subnet: 203.0.113.0/28, address: 203.0.113.10, cidr: 198.51.100.9/32, ports: [7443]}, expect: "lower half"}
         - {id: subnet-too-small, grant: {app: c, service: api, subnet: 203.0.113.0/30, address: 203.0.113.2, cidr: 198.51.100.9/32, ports: [7443]}, expect: "smaller than a /29"}
+        - {id: both-forms, grant: {app: c, service: api, subnet: 203.0.113.0/28, address: 203.0.113.2, cidr: 198.51.100.9/32, ports: [7443], destinations: [{cidr: 198.51.100.10/32, ports: [4000]}]}, expect: "use one form"}
+        - {id: empty-destinations, grant: {app: c, service: api, subnet: 203.0.113.0/28, address: 203.0.113.2, destinations: []}, expect: "non-empty list"}
       loop_control: {label: "{{ item.id }}"}
 
     - name: Every refusal happened, and says why
@@ -144,6 +146,21 @@
         quiet: true
       vars:
         _ok: "{{ [{'app': 'c', 'service': 'api', 'subnet': '203.0.113.0/28', 'address': '203.0.113.7', 'cidr': '198.51.100.9/32', 'ports': [7443, 7444]}] | richard_lynch.services.hosting_egress_rules({'prod': {}}) }}"
+
+    - name: A near-miss that must PASS (several destinations, and a name too long for hst-a-) is accepted
+      ansible.builtin.assert:
+        that:
+          - _multi | map(attribute='port') | list == [7443, 4000]
+          - _multi | map(attribute='cidr') | list == ['198.51.100.9/32', '198.51.100.10/32']
+          - _multi | map(attribute='bridge') | unique | list == ['hst-h-b6f598ab2']
+          - _multi | map(attribute='source') | unique | list == ['203.0.113.7']
+        fail_msg: "{{ _multi }}"
+        quiet: true
+      vars:
+        _multi: >-
+          {{ [{'app': 'dynamic-mcp', 'service': 'api', 'subnet': '203.0.113.0/28', 'address': '203.0.113.7',
+               'destinations': [{'cidr': '198.51.100.9/32', 'ports': [7443]}, {'cidr': '198.51.100.10/32', 'ports': [4000]}]}]
+             | richard_lynch.services.hosting_egress_rules({'prod': {}}) }}
 
     - name: The app compose carries the PLATFORM's labels, limits and tier network
       ansible.builtin.assert:
