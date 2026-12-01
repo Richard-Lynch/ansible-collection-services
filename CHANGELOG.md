@@ -9,6 +9,12 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.4.2] — 2026-12-01
+
+### Fixed
+
+- Packaging: 2.4.1's `build_ignore` entry `roles/*/tests` left every role's `tests/` directory out of the collection artifact, so the test suites other roles ship there (and callers run from the installed collection) were missing. Only the gateway role's boot test (`roles/service_litellm/tests/boot`) is now excluded; every other role's tests ship as in 2.3.0.
+
 ## [2.4.1] — 2026-12-01
 
 ### Fixed

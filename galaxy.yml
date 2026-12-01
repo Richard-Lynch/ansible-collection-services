@@ -4,7 +4,7 @@
 ---
 namespace: richard_lynch
 name: services
-version: 2.4.1
+version: 2.4.2
 readme: README.md
 authors:
   - Richard Lynch
@@ -45,7 +45,7 @@ build_ignore:
   - export.manifest
   - tests/output
   - tests/boot
-  - roles/*/tests
+  - roles/service_litellm/tests/boot
   - roles/*/meta/argument_specs.py
   - roles/*/molecule
   - "*.tar.gz"
