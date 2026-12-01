@@ -14,6 +14,7 @@ uses [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - `service_litellm`: the gateway crash-looped at start on 2.4.0's default image (`ghcr.io/berriai/litellm:v1.111.1`) with `PermissionError: [Errno 13] Permission denied: '/app/config/config.yaml'`. That image runs as `65532:65532` (earlier ones ran as root), and the role wrote the read-only-mounted config root-owned `0640`. The config directory is now `root:<litellm_runtime_gid> 0750` and `config.yaml` `root:<litellm_runtime_gid> 0640`, rendered by their own tasks rather than deployment_config's sweep, and never world-readable. A change to `config.yaml` restarts the stack, as a change to an env file does.
+- `service_litellm`: the Postgres data directory is written `0700`, the mode the postgres image's entrypoint sets on every start; the role's `0750` was rewritten by each start, so every converge reported `changed`.
 
 ### Added
 

@@ -93,6 +93,10 @@
 # its container is reported healthy. So each data directory is owned by the uid/gid its
 # image's children use.
 #
+# Postgres's directory is 0700 because that is what the postgres image's entrypoint sets on every
+# start (`chmod 700 "$PGDATA"`): a role mode of 0750 was rewritten by each start and reported
+# `changed` by each converge.
+#
 # `*_uid`/`*_gid` are options rather than constants so a different image can override them:
 # redis 999, postgres 70, both alpine.
 - name: Ensure the stack's data directories exist
@@ -106,7 +110,7 @@
     {{ [{'name': 'postgres',
          'owner': litellm_postgres_uid | string,
          'group': litellm_postgres_gid | string,
-         'mode': '0750'},
+         'mode': '0700'},
         {'name': 'open-webui', 'owner': 'root', 'group': 'root', 'mode': '0750'}]
        + ([{'name': 'redis',
             'owner': litellm_redis_uid | string,
