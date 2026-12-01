@@ -3,6 +3,10 @@
   hosts: localhost
   gather_facts: false
   become: true
+  vars:
+    # The role's own defaults, so this play checks against what a converge uses (an include_role
+    # in another play does not leave them defined here).
+    _d: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../defaults/main.yml') | from_yaml }}"
   tasks:
     # The liveness probe is the unauthenticated endpoint the role's own HARD GATE and the compose
     # healthcheck use. A cold start runs Prisma migrations against the fresh Postgres first.
@@ -10,7 +14,7 @@
       block:
         - name: GET /health/liveliness until it answers 200
           ansible.builtin.uri:
-            url: "http://127.0.0.1:{{ litellm_host_port }}/health/liveliness"
+            url: "http://127.0.0.1:{{ _d.litellm_host_port }}/health/liveliness"
             status_code: 200
           register: _live
           until: _live.status | default(0) == 200
@@ -19,7 +23,7 @@
       rescue:
         - name: Read the gateway's log
           ansible.builtin.command:
-            argv: [docker, logs, --tail, "80", "{{ litellm_container_name }}"]
+            argv: [docker, logs, --tail, "80", "{{ _d.litellm_container_name }}"]
           register: _logs
           changed_when: false
           failed_when: false
@@ -37,13 +41,13 @@
     # rather than at a converge.
     - name: Read the gateway process's gid
       ansible.builtin.command:
-        argv: [docker, exec, "{{ litellm_container_name }}", id, -g]
+        argv: [docker, exec, "{{ _d.litellm_container_name }}", id, -g]
       register: _gid
       changed_when: false
 
     - name: Read the gateway process's uid
       ansible.builtin.command:
-        argv: [docker, exec, "{{ litellm_container_name }}", id, -u]
+        argv: [docker, exec, "{{ _d.litellm_container_name }}", id, -u]
       register: _uid
       changed_when: false
 
@@ -51,10 +55,10 @@
       ansible.builtin.assert:
         that:
           - _uid.stdout | trim | int != 0
-          - _gid.stdout | trim | int == litellm_runtime_gid | int
+          - _gid.stdout | trim | int == _d.litellm_runtime_gid | int
         fail_msg: >-
           The gateway runs as uid {{ _uid.stdout | trim }} gid {{ _gid.stdout | trim }}; expected a
-          non-root uid in gid {{ litellm_runtime_gid }} (litellm_runtime_gid).
+          non-root uid in gid {{ _d.litellm_runtime_gid }} (the role's litellm_runtime_gid).
 
     - name: Read config.yaml's owner, group and mode as rendered
       ansible.builtin.stat:
@@ -67,7 +71,7 @@
         that:
           - item.stat.exists
           - item.stat.uid == 0
-          - item.stat.gid == litellm_runtime_gid | int
+          - item.stat.gid == _d.litellm_runtime_gid | int
           - not item.stat.roth
           - item.stat.rgrp
         fail_msg: "{{ item.item }}: uid={{ item.stat.uid }} gid={{ item.stat.gid }} mode={{ item.stat.mode }}"

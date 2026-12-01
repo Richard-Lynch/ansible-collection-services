@@ -8,6 +8,8 @@
       ansible.builtin.include_role:
         name: richard_lynch.services.service_litellm
         tasks_from: config
+        # The role's defaults (litellm_container_name, the images) are read by the task below.
+        public: true
 
     - name: Ensure the stack's external network exists
       ansible.builtin.command:
