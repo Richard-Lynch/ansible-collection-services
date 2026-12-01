@@ -268,6 +268,18 @@ argument_specs = ArgumentSpecs(
                         "Numeric gid for the Redis data directory. See litellm_redis_uid.",
                     ],
                 ),
+                "litellm_runtime_gid": OptionSpec(
+                    type="int",
+                    required=False,
+                    description=[
+                        "Numeric gid the LiteLLM gateway process runs as inside its image. The",
+                        "config directory and config.yaml are mounted read-only into the",
+                        "container, so they are owned by root and GROUP-owned by this gid (0750",
+                        "and 0640), never world-readable. 65532 in upstream's image from v1.111.x",
+                        "on, which runs as 65532:65532; an image that runs as root reads them",
+                        "either way. Set it to the image's own gid when using another image.",
+                    ],
+                ),
                 "litellm_openrouter_models": OptionSpec(
                     type="list",
                     elements="str",

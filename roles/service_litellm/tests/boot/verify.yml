@@ -1,0 +1,76 @@
+---
+- name: Boot test verify — the gateway boots as the image's own non-root user and answers its liveness probe
+  hosts: localhost
+  gather_facts: false
+  become: true
+  tasks:
+    # The liveness probe is the unauthenticated endpoint the role's own HARD GATE and the compose
+    # healthcheck use. A cold start runs Prisma migrations against the fresh Postgres first.
+    - name: Wait for the gateway's liveness endpoint
+      block:
+        - name: GET /health/liveliness until it answers 200
+          ansible.builtin.uri:
+            url: "http://127.0.0.1:{{ litellm_host_port }}/health/liveliness"
+            status_code: 200
+          register: _live
+          until: _live.status | default(0) == 200
+          retries: 36
+          delay: 5
+      rescue:
+        - name: Read the gateway's log
+          ansible.builtin.command:
+            argv: [docker, logs, --tail, "80", "{{ litellm_container_name }}"]
+          register: _logs
+          changed_when: false
+          failed_when: false
+
+        - name: Fail with the gateway's log
+          ansible.builtin.fail:
+            msg: "{{ ['LiteLLM never answered 200 on /health/liveliness. Its log:'] + _logs.stdout_lines + _logs.stderr_lines }}"
+
+    - name: HARD GATE — the liveness endpoint answered 200
+      ansible.builtin.assert:
+        that: _live.status == 200
+
+    # Proves the test exercised the case it exists for: the process is NOT root, and its gid is the
+    # one the role group-owns the config by. A future image with another gid fails here, naming it,
+    # rather than at a converge.
+    - name: Read the gateway process's gid
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ litellm_container_name }}", id, -g]
+      register: _gid
+      changed_when: false
+
+    - name: Read the gateway process's uid
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ litellm_container_name }}", id, -u]
+      register: _uid
+      changed_when: false
+
+    - name: HARD GATE — the gateway runs as a non-root user in the role's runtime gid
+      ansible.builtin.assert:
+        that:
+          - _uid.stdout | trim | int != 0
+          - _gid.stdout | trim | int == litellm_runtime_gid | int
+        fail_msg: >-
+          The gateway runs as uid {{ _uid.stdout | trim }} gid {{ _gid.stdout | trim }}; expected a
+          non-root uid in gid {{ litellm_runtime_gid }} (litellm_runtime_gid).
+
+    - name: Read config.yaml's owner, group and mode as rendered
+      ansible.builtin.stat:
+        path: "{{ litellm_config_dir }}/config/{{ item }}"
+      loop: [".", "config.yaml"]
+      register: _st
+
+    - name: HARD GATE — the config is root-owned, group-owned by the runtime gid, never world-readable
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.uid == 0
+          - item.stat.gid == litellm_runtime_gid | int
+          - not item.stat.roth
+          - item.stat.rgrp
+        fail_msg: "{{ item.item }}: uid={{ item.stat.uid }} gid={{ item.stat.gid }} mode={{ item.stat.mode }}"
+      loop: "{{ _st.results }}"
+      loop_control:
+        label: "{{ item.item }}"

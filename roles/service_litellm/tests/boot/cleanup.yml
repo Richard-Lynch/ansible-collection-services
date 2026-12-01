@@ -1,0 +1,28 @@
+---
+- name: Boot test cleanup — remove the boot test's containers, network and files
+  hosts: localhost
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Is there a rendered compose project to take down
+      ansible.builtin.stat:
+        path: "{{ litellm_config_dir }}/docker-compose.yml"
+      register: _compose
+
+    - name: Take the compose project down with its volumes
+      ansible.builtin.command:
+        argv: [docker, compose, --project-directory, "{{ litellm_config_dir }}", down, --volumes, --remove-orphans]
+      when: _compose.stat.exists
+      changed_when: true
+
+    - name: Remove the scenario's network
+      ansible.builtin.command:
+        argv: [docker, network, rm, "{{ litellm_network }}"]
+      register: _netrm
+      changed_when: _netrm.rc == 0
+      failed_when: _netrm.rc != 0 and 'not found' not in _netrm.stderr
+
+    - name: Remove the rendered files
+      ansible.builtin.file:
+        path: "{{ litellm_config_dir }}"
+        state: absent

@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# role-boot — runs every role's boot test (roles/*/tests/boot/run.sh): the role's service started
+# for real from what the role renders, which a render-only molecule scenario cannot do (a config
+# file the image's runtime user cannot read renders perfectly and crash-loops the service).
+# A GitHub-hosted runner, never a self-hosted one: this runs a PR's code and pulls public images.
+name: role-boot
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - roles/**
+      - tests/boot/**
+      - .github/workflows/role-boot.yml
+
+permissions:
+  contents: read
+
+jobs:
+  boot:
+    name: role boot tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The collection is checked out where ansible finds it by its FQCN, beside its dependencies.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ansible_collections/richard_lynch/services
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ansible_collections/richard_lynch/services/.python-version
+      - name: Install ansible-core (pinned)
+        working-directory: ansible_collections/richard_lynch/services
+        run: python -m pip install --disable-pip-version-check -r tests/boot/boot-requirements.txt
+      - name: Install the collection's galaxy dependencies beside it
+        working-directory: ansible_collections/richard_lynch/services
+        run: |
+          set -euo pipefail
+          ansible-galaxy collection install -p "$GITHUB_WORKSPACE" \
+            "richard_lynch.common:>=1.0.0,<2.0.0" "community.docker:>=4.0.0"
+      - name: Every role's boot test
+        working-directory: ansible_collections/richard_lynch/services
+        env:
+          ANSIBLE_COLLECTIONS_PATH: ${{ github.workspace }}
+          ANSIBLE_FORCE_COLOR: "1"
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tests=(roles/*/tests/boot/run.sh)
+          echo "boot tests: ${#tests[@]}"
+          [ "${#tests[@]}" -gt 0 ] || { echo "::error::no roles/*/tests/boot/run.sh found"; exit 1; }
+          for t in "${tests[@]}"; do
+            echo "::group::$t"
+            "$t"
+            echo "::endgroup::"
+          done

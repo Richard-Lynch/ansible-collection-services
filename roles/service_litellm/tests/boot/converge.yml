@@ -1,0 +1,31 @@
+---
+- name: Boot test converge — render through the role's own tasks, then start the gateway from the compose file
+  hosts: localhost
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Render the stack's files (the role's own config entrypoint)
+      ansible.builtin.include_role:
+        name: richard_lynch.services.service_litellm
+        tasks_from: config
+
+    - name: Ensure the stack's external network exists
+      ansible.builtin.command:
+        argv: [docker, network, inspect, "{{ litellm_network }}"]
+      register: _net
+      changed_when: false
+      failed_when: _net.rc not in [0, 1]
+
+    - name: Create the stack's external network
+      ansible.builtin.command:
+        argv: [docker, network, create, "{{ litellm_network }}"]
+      when: _net.rc == 1
+      changed_when: true
+
+    # Only the gateway and what it depends on (Postgres): Open WebUI is a separate service that the
+    # gateway does not need to boot.
+    - name: Start the gateway from the rendered compose file
+      community.docker.docker_compose_v2:
+        project_src: "{{ litellm_config_dir }}"
+        services: ["{{ litellm_container_name }}"]
+        state: present
