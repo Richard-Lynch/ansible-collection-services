@@ -34,6 +34,30 @@
     deployment_config_destination: "{{ litellm_config_dir }}"
     deployment_config_file_mode: "0640"
 
+# The gateway reads config.yaml through a READ-ONLY bind mount of config/ at /app/config. Its
+# process is not root in every image: upstream's image ends with `USER 65532:65532` from v1.111.x
+# on, and a root-owned 0640 file is then unreadable to it, so the proxy dies at startup with
+# `PermissionError ... /app/config/config.yaml` and restarts forever. So root owns the directory
+# and the file (only root writes them), the image's runtime GID group-owns them, and nothing is
+# world-readable. An image that runs as root reads them either way. config.yaml names no
+# credential (every key is an `os.environ/` reference), so it needs no no_log.
+- name: LiteLLM config directory (root-owned, readable by the gateway's runtime gid, 0750)
+  ansible.builtin.file:
+    path: "{{ litellm_config_dir }}/config"
+    state: directory
+    owner: root
+    group: "{{ litellm_runtime_gid | string }}"
+    mode: "0750"
+
+- name: Render config.yaml (0640, readable by the gateway's runtime gid)
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ litellm_config_dir }}/config/config.yaml"
+    owner: root
+    group: "{{ litellm_runtime_gid | string }}"
+    mode: "0640"
+  register: litellm__config_file
+
 - name: Render app.env with the live credentials (0600, never group-readable)
   ansible.builtin.template:
     src: app.env.j2

@@ -371,7 +371,6 @@ roles/service_hosting/templates/traefik.yml.j2
 roles/service_litellm/README.md
 roles/service_litellm/defaults/SKIP
 roles/service_litellm/defaults/main.yml
-roles/service_litellm/files/config/config.yaml.j2
 roles/service_litellm/files/docker-compose.yml.j2
 roles/service_litellm/handlers/main.yml
 roles/service_litellm/meta/argument_specs.py
@@ -388,6 +387,7 @@ roles/service_litellm/tasks/main.yml
 roles/service_litellm/tasks/open_webui_connections.yml
 roles/service_litellm/tasks/open_webui_task_model.yml
 roles/service_litellm/templates/app.env.j2
+roles/service_litellm/templates/config.yaml.j2
 roles/service_litellm/templates/open-webui.env.j2
 roles/service_litellm/templates/postgres.env.j2
 roles/service_litellm/templates/redis.conf.j2
