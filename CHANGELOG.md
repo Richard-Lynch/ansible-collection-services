@@ -19,7 +19,7 @@ uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - `service_litellm`: `litellm_runtime_gid` (default `65532`), the gid the gateway process runs as in its image; the config directory and `config.yaml` are group-owned by it. Set it to the image's gid when using another image.
-- `service_litellm`: a `config` task entrypoint (`tasks/config.yml`, imported by `main`) that renders the stack's files without deploying, and a boot test (`roles/service_litellm/tests/boot/run.sh`, run in CI with every role's boot test by `.github/workflows/role-boot.yml`) that renders through it, starts the gateway and its Postgres from the rendered compose file, and requires `/health/liveliness` to answer 200, the gateway to run as a non-root user in `litellm_runtime_gid`, and a second converge to change nothing.
+- `service_litellm`: an internal `config` tasks file (`tasks/config.yml`, imported by `main`; it has no argument spec and skips `main`'s preflight gates, so callers use `main`) that renders the stack's files without deploying, and a boot test (`roles/service_litellm/tests/boot/run.sh`, run in CI with every role's boot test by `.github/workflows/role-boot.yml`) that renders through it, starts the gateway and its Postgres from the rendered compose file, and requires `/health/liveliness` to answer 200, the gateway to run as a non-root user in `litellm_runtime_gid`, and a second converge to change nothing.
 
 ## [2.4.0] — 2026-11-30
 

@@ -478,8 +478,9 @@ distinguish a correct conditional from an always-true one.
 image's user cannot read renders perfectly and crash-loops the proxy. So the
 role's boot test, `tests/boot/run.sh`, run in CI by
 `.github/workflows/role-boot.yml` on a hosted runner with Docker, renders the
-stack through the role's own `config` entrypoint (`tasks/config.yml`, which
-`main` imports), brings the gateway and its Postgres up from the rendered
+stack through the role's own `config` tasks (`tasks/config.yml`, which `main`
+imports; internal to the test: it has no argument spec and skips `main`'s
+preflight gates, so callers use `main`), brings the gateway and its Postgres up from the rendered
 compose file with the role's default image, and requires:
 
 - a second converge to report `changed=0`

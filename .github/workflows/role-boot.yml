@@ -35,12 +35,14 @@ jobs:
       - name: Install ansible-core (pinned)
         working-directory: ansible_collections/richard_lynch/services
         run: python -m pip install --disable-pip-version-check -r tests/boot/boot-requirements.txt
-      - name: Install the collection's galaxy dependencies beside it
+      # Exact versions inside galaxy.yml's ranges, so a dependency's new release cannot turn this
+      # test red for a reason that is not this collection's.
+      - name: Install the boot tests' galaxy dependencies beside it (pinned)
         working-directory: ansible_collections/richard_lynch/services
         run: |
           set -euo pipefail
           ansible-galaxy collection install -p "$GITHUB_WORKSPACE" \
-            "richard_lynch.common:>=1.0.0,<2.0.0" "community.docker:>=4.0.0"
+            "richard_lynch.common:==1.1.1" "community.docker:==5.4.1" "community.general:==14.1.0"
       - name: Every role's boot test
         working-directory: ansible_collections/richard_lynch/services
         env:
