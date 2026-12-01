@@ -16,6 +16,12 @@
 # run. Keeping them in `templates/` means deployment_config never sees them, so each task below is
 # the only write. (`template:` resolves a bare filename against the role's own templates/
 # directory, which is why `src:` needs no path.)
+# Resolved HERE, in this role: a `role_path` written straight into the include's vars below would
+# be templated inside deployment_config and name ITS directory instead.
+- name: Resolve this role's files directory
+  ansible.builtin.set_fact:
+    litellm__files: "{{ role_path }}/files"
+
 - name: Deploy the compose project
   ansible.builtin.include_role:
     name: richard_lynch.common.deployment_config
@@ -24,7 +30,7 @@
     apply:
       no_log: true
   vars:
-    deployment_config_source: "{{ role_path }}/files"
+    deployment_config_source: "{{ litellm__files }}"
     deployment_config_destination: "{{ litellm_config_dir }}"
     deployment_config_file_mode: "0640"
 
