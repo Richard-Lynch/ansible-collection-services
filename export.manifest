@@ -6,6 +6,7 @@
 .github/workflows/ci.yml
 .github/workflows/disclose.yml
 .github/workflows/release.yml
+.github/workflows/role-boot.yml
 .gitignore
 .python-version
 CHANGELOG.md
@@ -370,7 +371,6 @@ roles/service_hosting/templates/traefik.yml.j2
 roles/service_litellm/README.md
 roles/service_litellm/defaults/SKIP
 roles/service_litellm/defaults/main.yml
-roles/service_litellm/files/config/config.yaml.j2
 roles/service_litellm/files/docker-compose.yml.j2
 roles/service_litellm/handlers/main.yml
 roles/service_litellm/meta/argument_specs.py
@@ -382,14 +382,21 @@ roles/service_litellm/molecule/default/verify.yml
 roles/service_litellm/tasks/_alias_options_gate.yml
 roles/service_litellm/tasks/_owui_api_client.yml
 roles/service_litellm/tasks/_owui_connections_merge.yml
+roles/service_litellm/tasks/config.yml
 roles/service_litellm/tasks/main.yml
 roles/service_litellm/tasks/open_webui_connections.yml
 roles/service_litellm/tasks/open_webui_task_model.yml
 roles/service_litellm/templates/app.env.j2
+roles/service_litellm/templates/config.yaml.j2
 roles/service_litellm/templates/open-webui.env.j2
 roles/service_litellm/templates/postgres.env.j2
 roles/service_litellm/templates/redis.conf.j2
 roles/service_litellm/templates/redis.env.j2
+roles/service_litellm/tests/boot/cleanup.yml
+roles/service_litellm/tests/boot/converge.yml
+roles/service_litellm/tests/boot/inventory.yml
+roles/service_litellm/tests/boot/run.sh
+roles/service_litellm/tests/boot/verify.yml
 roles/service_model_explorer/README.md
 roles/service_model_explorer/defaults/main.yml
 roles/service_model_explorer/files/compose/docker-compose.yml.j2
@@ -495,6 +502,7 @@ roles/stack_arr_service/tasks/_resolve_defaults.yml
 roles/stack_arr_service/tasks/main.yml
 roles/stack_arr_service/tasks/setup_vars.yml
 roles/stack_arr_service/vars/main.yml
+tests/boot/boot-requirements.txt
 tests/sanity/ignore-2.19.txt
 tests/sanity/ignore-2.20.txt
 tests/sanity/ignore-2.21.txt

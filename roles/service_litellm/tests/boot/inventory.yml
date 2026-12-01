@@ -1,0 +1,27 @@
+---
+# Boot test for service_litellm: the gateway must START, not only render. converge.yml renders the
+# stack's files through the role's own `config` entrypoint (the same tasks a converge runs) and
+# brings the gateway and its Postgres up from the RENDERED compose file, so the read-only config
+# mount, the command and the image's own runtime user are exactly what a converge deploys.
+# verify.yml requires the unauthenticated liveness endpoint to answer 200.
+#
+# This is the check the render-only molecule scenario cannot make: a config file the image's user
+# cannot read renders perfectly and then crash-loops the proxy at start. Needs root (the files are
+# root-owned and group-owned by the image's gid) and a Docker daemon with the compose plugin, which
+# a GitHub-hosted Ubuntu runner has. run.sh runs it (CI: .github/workflows/role-boot.yml): cleanup,
+# converge twice (the second must report changed=0), verify, cleanup.
+all:
+  hosts:
+    localhost:
+      ansible_connection: local
+      ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      # TEST placeholders, not credentials: no upstream is ever called. One provider key is set so
+      # config.yaml carries a model_list entry, as every real converge's does.
+      litellm_config_dir: /tmp/litellm-boot-test
+      litellm_network: litellm-boot-test
+      litellm_redis_enabled: false
+      litellm_master_key: "sk-boot-test-master-key-placeholder"
+      litellm_salt_key: "sk-boot-test-salt-key-placeholder"
+      litellm_postgres_password: "boot-test-pg-password"
+      litellm_open_webui_secret_key: "boot-test-webui-secret"
+      litellm_anthropic_api_key: "boot-test-placeholder-not-a-key"

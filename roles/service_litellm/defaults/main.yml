@@ -100,6 +100,12 @@ litellm_postgres_gid: 70
 litellm_redis_uid: 999
 litellm_redis_gid: 999
 
+# Numeric gid the LiteLLM gateway process runs as. Upstream's image runs as 65532:65532 from
+# v1.111.x on (it ran as root before), and it reads config.yaml through a read-only bind mount, so
+# the config directory and file are group-owned by this gid (0750/0640) and never world-readable.
+# Harmless for an image that runs as root. Set it to the image's gid for any other image.
+litellm_runtime_gid: 65532
+
 # OpenRouter model ids to list EXPLICITLY alongside the wildcard, so a client that builds its
 # model picker from GET /v1/models can actually offer them. Empty is the right default: the
 # wildcard already ROUTES everything, and which models a picker should surface is a choice each

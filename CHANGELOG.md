@@ -9,6 +9,18 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.4.1] — 2026-12-01
+
+### Fixed
+
+- `service_litellm`: the gateway crash-looped at start on 2.4.0's default image (`ghcr.io/berriai/litellm:v1.111.1`) with `PermissionError: [Errno 13] Permission denied: '/app/config/config.yaml'`. That image runs as `65532:65532` (earlier ones ran as root), and the role wrote the read-only-mounted config root-owned `0640`. The config directory is now `root:<litellm_runtime_gid> 0750` and `config.yaml` `root:<litellm_runtime_gid> 0640`, rendered by their own tasks rather than deployment_config's sweep, and never world-readable. A change to `config.yaml` restarts the stack, as a change to an env file does.
+- `service_litellm`: the Postgres data directory is written `0700`, the mode the postgres image's entrypoint sets on every start; the role's `0750` was rewritten by each start, so every converge reported `changed`.
+
+### Added
+
+- `service_litellm`: `litellm_runtime_gid` (default `65532`), the gid the gateway process runs as in its image; the config directory and `config.yaml` are group-owned by it. Set it to the image's gid when using another image.
+- `service_litellm`: an internal `config` tasks file (`tasks/config.yml`, imported by `main`; it has no argument spec and skips `main`'s preflight gates, so callers use `main`) that renders the stack's files without deploying, and a boot test (`roles/service_litellm/tests/boot/run.sh`, run in CI with every role's boot test by `.github/workflows/role-boot.yml`) that renders through it, starts the gateway and its Postgres from the rendered compose file, and requires `/health/liveliness` to answer 200, the gateway to run as a non-root user in `litellm_runtime_gid`, and a second converge to change nothing.
+
 ## [2.4.0] — 2026-11-30
 
 ### Added

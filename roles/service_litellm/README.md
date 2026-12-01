@@ -290,7 +290,9 @@ internet on every page load. For a **local** path, the role mounts
 `<litellm_config_dir>/branding` onto `/app/branding:ro` whenever any of the
 three options is set: set e.g. `litellm_ui_logo_path: /app/branding/logo.png`
 and place the file at `<litellm_config_dir>/branding/logo.png` on the host (the
-caller's job; the role creates only the mount).
+caller's job; the role creates only the mount). The proxy reads it as its
+runtime user, so the directory and file must be readable by
+`litellm_runtime_gid` (see Safety notes).
 
 **Open WebUI** (`litellm_open_webui_logo_path`,
 `litellm_open_webui_favicon_path`) has **no** logo/favicon env var in v0.11.4:
@@ -404,6 +406,20 @@ background save / every query. The role owns each directory by the uid/gid in
 `litellm_redis_uid`/`_gid` and `litellm_postgres_uid`/`_gid` (999 and 70 in the
 alpine images).
 
+**The gateway's config is readable by its runtime GID, not by everyone.** The
+proxy reads `config.yaml` through a read-only mount of
+`<litellm_config_dir>/config` at `/app/config`, and upstream's image runs as
+`65532:65532` from v1.111.x on (earlier images ran as root). So the role writes
+that directory `root:<litellm_runtime_gid> 0750` and `config.yaml`
+`root:<litellm_runtime_gid> 0640`: only root writes them, the gateway reads them
+through its group, and nothing is world-readable. `litellm_runtime_gid`
+defaults to `65532`; set it to the image's own gid when using another image (an
+image that runs as root reads the files either way). A root-owned `0640` file
+here is exactly what crash-loops a non-root image at start with
+`PermissionError: ... /app/config/config.yaml`. The same applies to a local
+branding file under `<litellm_config_dir>/branding`: it must be readable by the
+runtime gid (a logo is not a secret, so `0644` is fine).
+
 ## What this role deliberately does NOT do
 
 - **Create a DNS name, a reverse-proxy route or an authenticating gateway.**
@@ -457,6 +473,23 @@ asserts structurally (`from_yaml`-parsed, not just substring-matched) that:
 
 Both directions are tested on purpose: rendering a single variant cannot
 distinguish a correct conditional from an always-true one.
+
+**The gateway must also START**, which no render can show: a config file the
+image's user cannot read renders perfectly and crash-loops the proxy. So the
+role's boot test, `tests/boot/run.sh`, run in CI by
+`.github/workflows/role-boot.yml` on a hosted runner with Docker, renders the
+stack through the role's own `config` tasks (`tasks/config.yml`, which `main`
+imports; internal to the test: it has no argument spec and skips `main`'s
+preflight gates, so callers use `main`), brings the gateway and its Postgres up from the rendered
+compose file with the role's default image, and requires:
+
+- a second converge to report `changed=0`
+- `GET /health/liveliness` to answer 200 (on failure it prints the gateway's
+  log)
+- the gateway process to be non-root and in `litellm_runtime_gid`, so a new
+  image with another gid fails the test rather than a converge
+- the config directory and `config.yaml` to be root-owned, group-owned by
+  `litellm_runtime_gid` and not world-readable
 
 The `open_webui_connections` merge is tested by running the role's own
 `tasks/_owui_connections_merge.yml` over stub lists in three cases: append,

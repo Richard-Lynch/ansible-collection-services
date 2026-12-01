@@ -6,7 +6,6 @@
 
 - name: Store vars
   ansible.builtin.set_fact:
-    litellm_files: "{{ role_path }}/files"
     # Which providers actually resolved. Computed once, asserted below, and reused by the
     # read-back at the end so "what should be loaded" and "what is loaded" come from one place.
     litellm__providers_present: >-
@@ -158,109 +157,8 @@
 # ---------------------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------------------
-# app.env is rendered SEPARATELY below, at 0600. deployment_config applies ONE mode to every
-# file it writes, and the compose file wants 0640 while a file holding live provider keys must
-# not be group-readable.
-#
-# WHY app.env.j2 LIVES IN `templates/` AND NOT `files/`: deployment_config renders EVERY `.j2`
-# it finds under its source directory and has no exclude mechanism. A credential template under
-# `files/` would be rendered TWICE per converge — once at 0640, then again at 0600 below — so the
-# file holding every provider key would exist group-readable between the two tasks, and the role
-# would report `changed` on every run. Keeping it in `templates/` means deployment_config never
-# sees it, so the 0600 render below is the only write. (`template:` resolves a bare filename
-# against the role's own templates/ directory, which is why `src:` needs no path.)
-- name: Deploy compose project and LiteLLM config
-  ansible.builtin.include_role:
-    name: richard_lynch.common.deployment_config
-    # deployment_config renders every .j2 in the source dir with a template task that has no
-    # no_log, and some of them carry credentials: --diff would print them.
-    apply:
-      no_log: true
-  vars:
-    deployment_config_source: "{{ litellm_files }}"
-    deployment_config_destination: "{{ litellm_config_dir }}"
-    deployment_config_file_mode: "0640"
-
-- name: Render app.env with the live credentials (0600, never group-readable)
-  ansible.builtin.template:
-    src: app.env.j2
-    dest: "{{ litellm_config_dir }}/app.env"
-    owner: root
-    group: root
-    mode: "0600"
-  register: litellm__env_file
-  no_log: true
-
-# The other services' credentials, each in its own 0600 file the compose file names by env_file
-# (compose reads it on the host and resolves it into the service's config hash, so a rotated value
-# recreates that container at the deploy step below). The compose file is 0640 and must carry no
-# credential: deployment_config writes it group-readable.
-- name: Render each service's credential env file (0600, never group-readable)
-  ansible.builtin.template:
-    src: "{{ item }}.env.j2"
-    dest: "{{ litellm_config_dir }}/{{ item }}.env"
-    owner: root
-    group: root
-    mode: "0600"
-  loop: "{{ ['postgres', 'open-webui'] + (['redis'] if litellm_redis_enabled | bool else []) }}"
-  register: litellm__service_env_files
-  no_log: true
-
-# requirepass lives in redis.conf, not on redis-server's argv. The redis server drops to the
-# image's redis uid before it reads its config, so the file is that uid's, 0600, in a directory
-# mounted read-only (a directory, so a re-render is read by the next start: a single-file bind
-# mount would pin the old inode).
-- name: Redis config directory (the redis uid's, 0700)
-  ansible.builtin.file:
-    path: "{{ litellm_config_dir }}/redis"
-    state: directory
-    owner: "{{ litellm_redis_uid | string }}"
-    group: "{{ litellm_redis_gid | string }}"
-    mode: "0700"
-  when: litellm_redis_enabled | bool
-
-- name: Render redis.conf (requirepass, appendonly, noeviction; 0600, the redis uid's)
-  ansible.builtin.template:
-    src: redis.conf.j2
-    dest: "{{ litellm_config_dir }}/redis/redis.conf"
-    owner: "{{ litellm_redis_uid | string }}"
-    group: "{{ litellm_redis_gid | string }}"
-    mode: "0600"
-  register: litellm__redis_conf
-  no_log: true
-  when: litellm_redis_enabled | bool
-
-# OWNERSHIP IS PER SERVICE, not uniform. Open WebUI runs and writes as root, but Redis and
-# Postgres do not: each SERVER process runs as root, so the container starts, a root `touch`
-# inside the data directory succeeds and the healthcheck reports healthy — yet the CHILD
-# processes run as the image's own user (`redis` forks one to write the RDB snapshot; postgres'
-# backends run as `postgres`) and cannot write a root-owned 0750 directory. The symptoms are
-# "Failed opening the temp RDB file ... Permission denied" on every save, and a database that
-# refuses every query ("could not open file global/pg_filenode.map: Permission denied") while
-# its container is reported healthy. So each data directory is owned by the uid/gid its
-# image's children use.
-#
-# `*_uid`/`*_gid` are options rather than constants so a different image can override them:
-# redis 999, postgres 70, both alpine.
-- name: Ensure the stack's data directories exist
-  ansible.builtin.file:
-    path: "{{ litellm_config_dir }}/data/{{ item.name }}"
-    state: directory
-    owner: "{{ item.owner }}"
-    group: "{{ item.group }}"
-    mode: "{{ item.mode }}"
-  loop: >-
-    {{ [{'name': 'postgres',
-         'owner': litellm_postgres_uid | string,
-         'group': litellm_postgres_gid | string,
-         'mode': '0750'},
-        {'name': 'open-webui', 'owner': 'root', 'group': 'root', 'mode': '0750'}]
-       + ([{'name': 'redis',
-            'owner': litellm_redis_uid | string,
-            'group': litellm_redis_gid | string,
-            'mode': '0750'}] if (litellm_redis_enabled | bool) else []) }}
-  loop_control:
-    label: "{{ item.name }} ({{ item.owner }}:{{ item.group }} {{ item.mode }})"
+- name: Render the stack's files on the host
+  ansible.builtin.import_tasks: config.yml
 
 - name: Ensure the shared monitoring network exists
   community.docker.docker_network:
@@ -283,15 +181,16 @@
     # retrying read-back would have caught a genuine failure anyway.
 
 # `deployment_config_changed` is set INLINE by deployment_config (its handler fires too late
-# to be read mid-run). app.env is rendered by this role, so its own changed status is ORed in
-# — a rotated provider key changes only that file, and without this the container would keep
-# serving the old credential until something else happened to change.
+# to be read mid-run). config.yaml and the env files are rendered by this role's own tasks, so their
+# changed status is ORed in: a rotated provider key or a new model changes only one of them, and
+# without this the container would keep serving the old config until something else changed.
 - name: Restart the stack when its config changed
   community.docker.docker_compose_v2:
     project_src: "{{ litellm_config_dir }}"
     state: restarted
   when: >-
     (deployment_config_changed | default(false))
+    or (litellm__config_file.changed | default(false))
     or (litellm__env_file.changed | default(false))
     or (litellm__service_env_files.changed | default(false))
     or (litellm__redis_conf.changed | default(false))

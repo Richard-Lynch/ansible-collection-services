@@ -71,7 +71,9 @@ engine_roots = ["roles", "plugins"]
 patterns = []
 
 [dependencies]
-# devkit check dependencies (DEP-02..05). No requirements file is pip-installed here; violations this
-# collection already had are in deps-baseline.json, each with its reason.
-requirement_files = []
+# devkit check dependencies (DEP-02..05). One requirements file is pip-installed: the boot test's
+# pinned ansible-core, tests/boot/boot-requirements.txt (matched by basename), installed by
+# .github/workflows/role-boot.yml. Violations this collection already had are in
+# deps-baseline.json, each with its reason.
+requirement_files = ["boot-requirements.txt"]
 baseline = "deps-baseline.json"

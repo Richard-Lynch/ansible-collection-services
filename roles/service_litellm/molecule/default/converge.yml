@@ -82,7 +82,7 @@
         mode: "0644"
       loop:
         - { dir: "files", src: "docker-compose.yml.j2", dest: "docker-compose.yml" }
-        - { dir: "files", src: "config/config.yaml.j2", dest: "config.yaml" }
+        - { dir: "templates", src: "config.yaml.j2", dest: "config.yaml" }
         - { dir: "templates", src: "app.env.j2", dest: "app.env" }
         - { dir: "templates", src: "postgres.env.j2", dest: "postgres.env" }
         - { dir: "templates", src: "open-webui.env.j2", dest: "open-webui.env" }
@@ -129,7 +129,7 @@
         mode: "0644"
       loop:
         - { dir: "files", src: "docker-compose.yml.j2", dest: "docker-compose.yml" }
-        - { dir: "files", src: "config/config.yaml.j2", dest: "config.yaml" }
+        - { dir: "templates", src: "config.yaml.j2", dest: "config.yaml" }
         - { dir: "templates", src: "app.env.j2", dest: "app.env" }
         - { dir: "templates", src: "postgres.env.j2", dest: "postgres.env" }
         - { dir: "templates", src: "open-webui.env.j2", dest: "open-webui.env" }
