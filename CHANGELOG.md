@@ -9,6 +9,16 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.4.3] — 2026-12-03
+
+### Fixed
+
+- `service_litellm`, `service_quickr`, `config_mcp_servers`: a `--check` run failed a HARD GATE on a host that matched the declared state, so a dry run could not say whether the host had drifted. The read-only reads the gates assert on (`uri` GETs, `systemctl show`) were skipped under `--check`; they now carry `check_mode: false`. A gate that compares the running state with a change `--check` did not apply (`config_mcp_servers`' catalogue read-back, `service_quickr`'s dump-timer state, `service_litellm`'s alias, search-tool and MCP-server gates) cannot pass by construction under `--check`, so when the task making that change reports `changed` under `--check`, the gate passes with a note that its comparison is deferred to a real run, and the change task's `changed` reports the drift. A real run, and a `--check` run that would change nothing, compare as before.
+
+### Changed
+
+- `service_litellm`: the read-backs moved to an internal tasks file (`tasks/_readbacks.yml`), `service_quickr`'s timer gate to `tasks/_timer_gate.yml` and `config_mcp_servers`' read-back to `tasks/_readback_gate.yml`, so each molecule scenario runs those exact gates in a nested `ansible-playbook --check`, with a case that must fail and a near-miss that must pass for each.
+
 ## [2.4.2] — 2026-12-01
 
 ### Fixed

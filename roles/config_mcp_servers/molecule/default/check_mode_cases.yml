@@ -1,0 +1,96 @@
+---
+# The read-back gate under --check. A render that reports `changed` under --check wrote nothing,
+# so the read-back must defer (the drift is the render's `changed`) rather than fail; every other
+# combination must still compare the file, and fail when it differs.
+- name: Verify - the read-back gate under --check
+  hosts: localhost
+  gather_facts: false
+  vars:
+    case_dir: /tmp/molecule-mcp/check
+    stale_file: /tmp/molecule-mcp/check/stale/mcp-catalogue.json
+    current_file: /tmp/molecule-mcp/check/current/mcp-catalogue.json
+    doc: {enabled: {coder: [one]}, servers: {one: {config: {url: "https://one.example/mcp"}}}}
+    stale_doc: {enabled: {}, servers: {}}
+    gate_vars:
+      role_tasks: "{{ playbook_dir }}/../../tasks"
+      _mcp_doc: "{{ doc }}"
+    gate_fail: does not read back as the validated catalogue
+    deferred: deferred to a real run
+  tasks:
+    - name: Create the case directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: ["{{ case_dir }}", "{{ stale_file | dirname }}", "{{ current_file | dirname }}"]
+
+    - name: Write a stale and a current catalogue
+      ansible.builtin.copy:
+        dest: "{{ item.dest }}"
+        content: "{{ item.doc | to_nice_json(sort_keys=true) }}\n"
+        mode: "0644"
+      loop:
+        - {dest: "{{ stale_file }}", doc: "{{ stale_doc }}"}
+        - {dest: "{{ current_file }}", doc: "{{ doc }}"}
+
+    - name: Run each case
+      ansible.builtin.include_tasks: nested_case.yml
+      loop_control: {loop_var: case, label: "{{ case.name }}"}
+      loop:
+        # The defect: --check, render changed, stale file on disk -> must not fail.
+        - name: check-render-changed-stale
+          probe: "{{ playbook_dir }}/probe_gate.yml"
+          check: true
+          pass: true
+          expect: "{{ deferred }}"
+          vars: "{{ gate_vars | combine({'mcp_clients_file': stale_file, '_mcp_render': {'changed': true}}) }}"
+        # Near-miss: --check alone does not excuse a file that differs when nothing would change it.
+        - name: check-render-unchanged-stale
+          probe: "{{ playbook_dir }}/probe_gate.yml"
+          check: true
+          pass: false
+          expect: "{{ gate_fail }}"
+          vars: "{{ gate_vars | combine({'mcp_clients_file': stale_file, '_mcp_render': {'changed': false}}) }}"
+        # Near-miss: a changed render outside --check wrote the file, so a mismatch is a failure.
+        - name: real-render-changed-stale
+          probe: "{{ playbook_dir }}/probe_gate.yml"
+          check: false
+          pass: false
+          expect: "{{ gate_fail }}"
+          vars: "{{ gate_vars | combine({'mcp_clients_file': stale_file, '_mcp_render': {'changed': true}}) }}"
+        - name: check-render-unchanged-current
+          probe: "{{ playbook_dir }}/probe_gate.yml"
+          check: true
+          pass: true
+          # ok=4: the include, the decision, the slurp and the gate; only the deferral note skips.
+          expect: "ok=4    changed=0    unreachable=0    failed=0    skipped=1"
+          vars: "{{ gate_vars | combine({'mcp_clients_file': current_file, '_mcp_render': {'changed': false}}) }}"
+        # End to end: the whole role under --check against a stale file.
+        - name: role-check-stale
+          probe: "{{ playbook_dir }}/probe_role.yml"
+          check: true
+          pass: true
+          expect: "{{ deferred }}"
+          vars:
+            mcp_clients_file: "{{ stale_file }}"
+            mcp_servers:
+              - {name: one, transport: http, url: "https://one.example/mcp", tools_include: [a],
+                 clients: [coder], reviewed_by: molecule}
+            mcp_clients: {coder: [one]}
+
+    - name: Read the stale file after the --check runs
+      ansible.builtin.slurp:
+        src: "{{ stale_file }}"
+      register: _stale_after
+
+    - name: The --check runs wrote nothing
+      ansible.builtin.assert:
+        that:
+          - (_stale_after.content | b64decode | from_json) == stale_doc
+        fail_msg: "A --check run rewrote {{ stale_file }}."
+        quiet: true
+
+    - name: Clean up the case directory
+      ansible.builtin.file:
+        path: "{{ case_dir }}"
+        state: absent

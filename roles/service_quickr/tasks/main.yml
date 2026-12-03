@@ -240,6 +240,7 @@
   loop:
     - quickr-pgdump.service
     - quickr-pgdump.timer
+  register: quickr__timer_units
 
 - name: Enable the dump timer
   ansible.builtin.systemd_service:
@@ -247,10 +248,13 @@
     enabled: true
     state: started
     daemon_reload: true
+  register: quickr__timer_enable
 
 # Read the unit's state AFTER the change, in its own task. The systemd_service result's `status`
 # is the unit as the module found it BEFORE acting — measured on the first deploy: it reported
 # "inactive / disabled" for a timer the same task had just enabled and started.
+# `systemctl show` only reads, so it runs under --check too: without it the gate below would
+# assert on a skipped result.
 - name: Read the dump timer's live state
   ansible.builtin.command:
     argv:
@@ -263,18 +267,10 @@
       ]
   register: quickr__timer_state
   changed_when: false
+  check_mode: false
 
-- name: HARD GATE — the dump timer must be active and enabled
-  # From the unit's own state, not from the task having run: a timer can be enabled and still
-  # inactive if its unit file failed to parse.
-  ansible.builtin.assert:
-    that:
-      - "'ActiveState=active' in quickr__timer_state.stdout_lines"
-      - "'UnitFileState=enabled' in quickr__timer_state.stdout_lines"
-    fail_msg: >-
-      quickr-pgdump.timer reports {{ quickr__timer_state.stdout_lines }}, so no nightly dump will
-      be made. Check `systemctl status quickr-pgdump.timer`.
-    quiet: true
+- name: Gate on the dump timer's state
+  ansible.builtin.include_tasks: _timer_gate.yml
 
 # ---------------------------------------------------------------------------------------
 # Read-backs. A deploy that "succeeded" is not evidence the service works.
@@ -319,6 +315,9 @@
   loop_control:
     label: "{{ quickr_project_name }}-{{ item.item }}"
 
+# The three GETs below only read, so they run under --check too (`check_mode: false`); a skipped
+# read would leave the gates after them asserting on nothing.
+#
 # Through the PUBLISHED port, so this exercises the same path a reverse proxy uses: nginx -> backend ->
 # Postgres. The backend's /health touches the database, so a 200 means all three answer.
 - name: Verify the web origin serves the API
@@ -326,6 +325,7 @@
     url: "http://localhost:{{ quickr_web_host_port }}/api/v1/health"
     status_code: [200]
   register: quickr__health
+  check_mode: false
   retries: 24
   delay: 5
   until: quickr__health.status | default(0) == 200
@@ -336,6 +336,7 @@
     url: "http://localhost:{{ quickr_web_host_port }}/api/v1/changes?after=0&limit=1"
     status_code: [200, 404]
   register: quickr__changes
+  check_mode: false
   changed_when: false
 
 - name: HARD GATE — the server must identify itself the way the iOS app requires
@@ -361,6 +362,7 @@
     return_content: true
     status_code: [200]
   register: quickr__push
+  check_mode: false
   changed_when: false
 
 - name: HARD GATE — APNs must be on exactly when it was configured

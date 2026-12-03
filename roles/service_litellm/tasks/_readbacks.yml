@@ -1,0 +1,193 @@
+---
+# Read-backs of the running stack. Expects the role's options and `litellm__config_changed`
+# (whether this run changed the stack's config).
+#
+# Every read here is a GET, so it runs under --check too (`check_mode: false`): a skipped read
+# would leave the gate after it asserting on nothing. Under --check a config change is NOT applied,
+# so the running proxy still serves the OLD config, and a gate comparing what it LOADED against
+# the new config (the aliases, the search tool, the MCP server) cannot pass by construction. That
+# config task's `changed` already reports the drift, so those gates record that their comparison
+# is deferred to a real run instead of failing a correct dry run. Each gate still RUNS (a skipped
+# HARD GATE reads as "cannot tell"); liveness and the non-empty model list are asserted on every run.
+- name: Decide whether the loaded-config gates can be compared on this run
+  ansible.builtin.set_fact:
+    litellm__readback_deferred: >-
+      {{ (ansible_check_mode | bool) and (litellm__config_changed | default(false) | bool) }}
+
+- name: Report loaded-config gates deferred by --check
+  ansible.builtin.debug:
+    msg: >-
+      --check: the run would change the stack's config, so the running proxy still serves the
+      old one; the alias, search-tool and MCP-server gates are deferred to a real run. The config
+      task's `changed` is the drift.
+  when: litellm__readback_deferred | bool
+
+# /health/liveliness, NOT /health. /health requires auth and issues a real billed API call to
+# every configured model per hit, so polling it costs money and rate-limits upstreams.
+#
+# It answers with a bare JSON string, so this asserts on the STATUS only: `uri` populates
+# `.json` only when the response declares a JSON content-type, and reading `.json.<key>` off a
+# scalar would turn "I could not parse it" into a confident wrong answer.
+- name: Verify the LiteLLM liveness endpoint answers
+  ansible.builtin.uri:
+    url: "http://localhost:{{ litellm_host_port }}/health/liveliness"
+    method: GET
+    status_code: [200]
+  register: litellm__live
+  check_mode: false
+  retries: 12
+  delay: 5
+  until: litellm__live.status | default(0) == 200
+  changed_when: false
+
+- name: HARD GATE — LiteLLM must answer 200 on its liveness endpoint
+  ansible.builtin.assert:
+    that:
+      - litellm__live.status == 200
+    fail_msg: >-
+      LiteLLM did not answer 200 on /health/liveliness after deploy — got
+      {{ litellm__live.status | default('no response') }}.
+    quiet: true
+
+# Proves the config LiteLLM actually LOADED matches what was rendered. Without this, a
+# provider block that failed to parse presents as "the model is not there yet" rather than
+# "my config is wrong". /v1/models needs the master key, hence no_log.
+- name: Read back the model list LiteLLM actually loaded
+  ansible.builtin.uri:
+    url: "http://localhost:{{ litellm_host_port }}/v1/models"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ litellm_master_key }}"
+    status_code: [200]
+    return_content: true
+  register: litellm__models
+  check_mode: false
+  retries: 6
+  delay: 5
+  until: litellm__models.status | default(0) == 200
+  changed_when: false
+  no_log: true
+
+- name: HARD GATE — the loaded model list must be non-empty and parseable
+  ansible.builtin.assert:
+    that:
+      - litellm__models.content | from_json is mapping
+      - (litellm__models.content | from_json).get('data', []) | length > 0
+    fail_msg: >-
+      LiteLLM answered /v1/models but advertised no models, so every client request would fail
+      to route. Expected entries for: {{ litellm__providers_present | join(', ') }}.
+      Parse the proxy's own startup log for a rejected model_list entry.
+    quiet: true
+
+# An alias is an explicit model_list entry, so /v1/models lists it by name. One that is missing
+# was rejected at load (a decision alias with a bad model_info, say) while the rest still serve.
+- name: HARD GATE — every alias must be among the models LiteLLM loaded
+  vars:
+    _ids: "{{ (litellm__models.content | from_json).get('data', []) | map(attribute='id') | list }}"
+  ansible.builtin.assert:
+    that:
+      - >-
+        (litellm__readback_deferred | bool)
+        or (litellm_model_aliases | map(attribute='name') | difference(_ids) | length == 0)
+    fail_msg: >-
+      LiteLLM loaded the config but /v1/models does not list the aliases
+      {{ litellm_model_aliases | map(attribute='name') | difference(_ids) }}. Parse the proxy's
+      startup log for the rejected entry.
+    quiet: true
+  when: litellm_model_aliases | default([]) | length > 0
+
+# ---------------------------------------------------------------------------------------
+# The two capabilities that are NOT in model_list get their own read-backs, because neither
+# shows up in /v1/models and so neither is covered by the gate above. Both fail the same silent
+# way: a rejected `search_tools` or `mcp_servers` block leaves the proxy running and simply
+# serving nothing from it, which is indistinguishable from never having configured it.
+# ---------------------------------------------------------------------------------------
+- name: Read back the search tools LiteLLM actually loaded
+  ansible.builtin.uri:
+    url: "http://localhost:{{ litellm_host_port }}/search_tools/list"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ litellm_master_key }}"
+    status_code: [200]
+    return_content: true
+  register: litellm__search_tools
+  check_mode: false
+  changed_when: false
+  no_log: true
+  when: litellm_brave_search_api_key | default('') | length > 0
+
+- name: HARD GATE — the configured search tool must be loaded
+  # Asserts the tool is PRESENT BY NAME, not merely that the endpoint answered: an empty list is
+  # a 200, and `search_tools` is exactly the kind of block that is accepted and ignored if its
+  # schema is wrong.
+  # Parsed with `content | from_json` rather than `.json` so an unparseable body cannot read as
+  # "no tools are configured".
+  ansible.builtin.assert:
+    that:
+      - litellm__search_tools.content | from_json is mapping
+      - >-
+        (litellm__readback_deferred | bool)
+        or (litellm_brave_search_tool_name in
+            ((litellm__search_tools.content | from_json).get('search_tools', [])
+             | map(attribute='search_tool_name') | list))
+    fail_msg: >-
+      The search tool '{{ litellm_brave_search_tool_name }}' is NOT loaded, although a Brave key
+      was rendered into search_tools. The proxy is up and will answer POST /v1/search with a
+      routing error — check its startup log for a rejected search_tools entry.
+    quiet: true
+  when: litellm_brave_search_api_key | default('') | length > 0
+
+- name: Read back the MCP servers LiteLLM actually registered
+  ansible.builtin.uri:
+    url: "http://localhost:{{ litellm_host_port }}/v1/mcp/server"
+    method: GET
+    headers:
+      Authorization: "Bearer {{ litellm_master_key }}"
+    status_code: [200]
+    return_content: true
+  register: litellm__mcp_servers
+  check_mode: false
+  changed_when: false
+  no_log: true
+  when: litellm_mcp_context7_enabled | bool
+
+- name: HARD GATE — the configured MCP server must be registered
+  # /v1/mcp/server returns a bare JSON ARRAY (the other admin surfaces return objects), so this
+  # reads it as a list rather than looking for a `data` key.
+  #
+  # This proves REGISTRATION ONLY. It does not prove a tool can be invoked: that needs an
+  # MCP session against the upstream, which the capability report does separately. Said plainly
+  # here so a passing deploy is not mistaken for proof of tool execution.
+  ansible.builtin.assert:
+    that:
+      - >-
+        (litellm__readback_deferred | bool)
+        or ('context7' in ((litellm__mcp_servers.content | from_json)
+                           | map(attribute='server_name') | list))
+    fail_msg: >-
+      The Context7 MCP server is NOT registered, although litellm_mcp_context7_enabled is true.
+      An mcp_servers block whose shape is wrong is accepted and ignored — note it must be a DICT
+      keyed by server name, never a list.
+    quiet: true
+  when: litellm_mcp_context7_enabled | bool
+
+- name: Verify the Open WebUI endpoint answers
+  ansible.builtin.uri:
+    url: "http://localhost:{{ litellm_open_webui_host_port }}/health"
+    method: GET
+    status_code: [200]
+  register: litellm__webui
+  check_mode: false
+  retries: 12
+  delay: 5
+  until: litellm__webui.status | default(0) == 200
+  changed_when: false
+
+- name: HARD GATE — Open WebUI must answer 200
+  ansible.builtin.assert:
+    that:
+      - litellm__webui.status == 200
+    fail_msg: >-
+      Open WebUI did not answer 200 on /health after deploy — got
+      {{ litellm__webui.status | default('no response') }}.
+    quiet: true

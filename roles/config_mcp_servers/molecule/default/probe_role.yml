@@ -1,0 +1,9 @@
+---
+# Probe: the whole role, as a caller runs it.
+- name: Probe the role
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Include config_mcp_servers
+      ansible.builtin.include_role:
+        name: config_mcp_servers

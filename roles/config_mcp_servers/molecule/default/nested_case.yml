@@ -1,0 +1,33 @@
+---
+# Runs one probe playbook in a NESTED ansible-playbook, so `--check` is the real flag:
+# `ansible_check_mode` cannot be set from a variable, and a block-level `check_mode:` does not set
+# it either. Each case states whether the run must PASS or FAIL, and the text the output must
+# carry, so a case cannot pass by failing for an unrelated reason. Failures may be printed on
+# stderr (molecule sets that), so the text is looked for in both streams.
+- name: "Write the variables for case {{ case.name }}"
+  ansible.builtin.copy:
+    dest: "{{ case_dir }}/{{ case.name }}.json"
+    content: "{{ case.vars | to_json }}"
+    mode: "0600"
+
+- name: "Run case {{ case.name }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_playbook_python, '-m', 'ansible.cli.playbook', '-i', 'localhost,', '-c', 'local',
+          '-e', 'ansible_python_interpreter=' ~ ansible_playbook_python,
+          '-e', '@' ~ case_dir ~ '/' ~ case.name ~ '.json', case.probe]
+         + (['--check'] if case.check else []) }}
+  environment:
+    ANSIBLE_NOCOLOR: "1"
+    ANSIBLE_FORCE_COLOR: "0"
+  register: _case_run
+  changed_when: false
+  failed_when: false
+
+- name: "Case {{ case.name }} must {{ 'PASS' if case.pass else 'FAIL' }}"
+  ansible.builtin.assert:
+    that:
+      - (_case_run.rc == 0) == (case.pass | bool)
+      - case.expect in (_case_run.stdout ~ _case_run.stderr)
+    fail_msg: "Case {{ case.name }}: rc={{ _case_run.rc }}, output ends: {{ _case_run.stdout[-3000:] }} {{ _case_run.stderr[-2000:] }}"
+    quiet: true

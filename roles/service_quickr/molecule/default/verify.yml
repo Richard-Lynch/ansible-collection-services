@@ -245,3 +245,6 @@
           - _ref.mismatched.failed and 'Pin both to the same' in _ref.mismatched.msg
         fail_msg: "An image reference was not refused for the right reason: {{ _ref }}"
         quiet: true
+
+- name: Verify - the timer gate under --check
+  ansible.builtin.import_playbook: check_mode_cases.yml
