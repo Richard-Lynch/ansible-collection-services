@@ -10,6 +10,7 @@
   loop:
     - { src: "{{ _files }}/docker-compose.yml.j2", dest: docker-compose.yml }
     - { src: "{{ _templates }}/settings.j2", dest: settings }
+    - { src: "{{ _templates }}/backend.env.j2", dest: backend.env }
     - { src: "{{ _templates }}/quickr-pgdump.sh.j2", dest: quickr-pgdump }
     - { src: "{{ _templates }}/quickr-pgdump.service.j2", dest: quickr-pgdump.service }
     - { src: "{{ _templates }}/quickr-pgdump.timer.j2", dest: quickr-pgdump.timer }

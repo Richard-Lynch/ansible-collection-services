@@ -6,7 +6,7 @@
   gather_facts: false
   vars:
     render_root: /tmp/molecule-qr
-    _names: [docker-compose.yml, settings, quickr-pgdump, quickr-pgdump.timer]
+    _names: [docker-compose.yml, settings, backend.env, quickr-pgdump, quickr-pgdump.timer]
   tasks:
     - name: Read every rendered file
       ansible.builtin.slurp:
@@ -62,7 +62,7 @@
           - "'SecondCallerPassword42' not in _r.second['docker-compose.yml']"
           - "'POSTGRES_PASSWORD=molecule/Pass@word+1234567' in _r.first.settings"
           - _first.services.db.env_file == ['/opt/quickr/settings']
-          - _first.services.backend.env_file == ['/opt/quickr/settings']
+          - _first.services.backend.env_file == ['/opt/quickr/settings', '/opt/quickr/backend.env']
         quiet: true
 
     - name: The password is URL-encoded in the database URL, including `/`, `@` and `+`
@@ -80,7 +80,7 @@
     - name: APNs — on in the first variant (key mounted as a directory, ids in settings)
       ansible.builtin.assert:
         that:
-          - _first.services.backend.volumes == ['/opt/quickr/secrets:/run/secrets/quickr:ro']
+          - "'/opt/quickr/secrets:/run/secrets/quickr:ro' in _first.services.backend.volumes"
           - "'QUICKR_APNS_TEAM_ID=TEAMID0001' in _r.first.settings"
           - "'QUICKR_APNS_KEY_ID=KEYID00001' in _r.first.settings"
           - "'QUICKR_APNS_PRIVATE_KEY_FILE=/run/secrets/quickr/apns.p8' in _r.first.settings"
@@ -90,8 +90,44 @@
     - name: APNs — absent entirely in the second variant
       ansible.builtin.assert:
         that:
-          - _second.services.backend.volumes is not defined
           - "'QUICKR_APNS' not in _r.second.settings"
+        quiet: true
+
+    - name: Feedback — on in the first variant, in the BACKEND's env file only (never settings or compose)
+      # `settings` is the db container's env_file too; the webhook secret must not reach it.
+      vars:
+        _b: "{{ _r.first['backend.env'] }}"
+      ansible.builtin.assert:
+        that:
+          - "'QUICKR_ASC_KEY_ID=ASCKEY0001' in _b"
+          - "'QUICKR_ASC_ISSUER_ID=00000000-0000-4000-8000-000000000001' in _b"
+          - "'QUICKR_ASC_KEY_P8_FILE=/run/secrets/quickr/asc.p8' in _b"
+          - "'QUICKR_ASC_APP_ID=1234567890' in _b"
+          - "'QUICKR_ASC_WEBHOOK_SECRET=molecule-webhook-secret-0123456789abcdef' in _b"
+          - "'QUICKR_ASC' not in _r.first.settings"
+          - "'molecule-webhook-secret' not in _r.first['docker-compose.yml']"
+        quiet: true
+
+    - name: Feedback — absent in the second variant
+      ansible.builtin.assert:
+        that:
+          - "'QUICKR_ASC' not in _r.second['backend.env']"
+          - "'QUICKR_ASC' not in _r.second.settings"
+        quiet: true
+
+    - name: The backend mounts the secrets only when a feature needs them, and its metrics always
+      # The metrics directory is read-write (no `:ro`): the backend renames its file into it.
+      ansible.builtin.assert:
+        that:
+          - >-
+            _first.services.backend.volumes == ['/opt/quickr/secrets:/run/secrets/quickr:ro',
+                                                 '/opt/quickr/metrics:/run/quickr-metrics']
+          - _second.services.backend.volumes == ['/srv/habits/metrics:/run/quickr-metrics']
+          - "'QUICKR_FEEDBACK_METRICS_DIR=/run/quickr-metrics' in _r.first['backend.env']"
+          - "'QUICKR_FEEDBACK_METRICS_DIR=/run/quickr-metrics' in _r.second['backend.env']"
+        fail_msg: >-
+          backend volumes: first={{ _first.services.backend.volumes | default('ABSENT') }},
+          second={{ _second.services.backend.volumes | default('ABSENT') }}
         quiet: true
 
     - name: The scheduler flag renders as the string compose expects
@@ -221,7 +257,9 @@
       ansible.builtin.assert:
         that:
           - "'/opt/quickr' not in (_r.second.values() | join(' '))"
-          - "'quickr-' not in _r.second['docker-compose.yml']"
+          # /run/quickr-metrics is the container-side path the backend expects, the same for
+          # every caller, so it is the one `quickr-` allowed.
+          - "'quickr-' not in (_r.second['docker-compose.yml'] | replace('/run/quickr-metrics', ''))"
           - "'ghcr.io' not in _r.second['docker-compose.yml']"
           - "'8080' not in _r.second['docker-compose.yml']"
         fail_msg: >-
@@ -243,7 +281,66 @@
           - _ref.digest_only.failed and 'pinned as name:<tag>@sha256:<digest>' in _ref.digest_only.msg
           - _ref.floating.failed and 'carries a floating tag' in _ref.floating.msg
           - _ref.mismatched.failed and 'Pin both to the same' in _ref.mismatched.msg
+          - _ref.asc_half.failed and 'TestFlight feedback is half-configured' in _ref.asc_half.msg
+          - "'quickr_asc_issuer_id, quickr_asc_private_key, quickr_asc_webhook_secret unset' in _ref.asc_half.msg"
+          - _ref.asc_not_pem.failed and 'does not look like an App Store Connect' in _ref.asc_not_pem.msg
+          - _ref.asc_short_secret.failed and 'it must be at least' in _ref.asc_short_secret.msg
         fail_msg: "An image reference was not refused for the right reason: {{ _ref }}"
+        quiet: true
+
+- name: Verify — the feedback metrics directory and link
+  hosts: localhost
+  gather_facts: false
+  vars:
+    _case_root: /tmp/molecule-qr/metrics
+  tasks:
+    - name: Read each run's record
+      ansible.builtin.slurp:
+        src: "{{ _case_root }}/{{ item }}.json"
+      register: _runs
+      loop: [with-1, with-2, without-1, without-2]
+
+    - name: Look at the link, the directory and the case without a collector
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      register: _paths
+      loop:
+        - "{{ _case_root }}/with/collector/quickr_feedback.prom"
+        - "{{ _case_root }}/with/config/metrics"
+        - "{{ _case_root }}/without/collector"
+        - "{{ _case_root }}/without/config/metrics"
+
+    - name: Write a metrics file where the backend would, and read it THROUGH the link
+      ansible.builtin.shell:
+        cmd: |
+          set -eu
+          printf 'quickr_feedback_ingest_configured 1\n' > {{ _case_root }}/with/config/metrics/quickr_feedback.prom
+          cat {{ _case_root }}/with/collector/quickr_feedback.prom
+      register: _through
+      changed_when: false
+
+    - name: The link is made once, points at the backend's file, and is not made without a collector
+      # _mr, not _r: the first verify play set_fact'd `_r`, and a host fact outranks a task var.
+      vars:
+        _mr: "{{ _runs.results | map(attribute='content') | map('b64decode') | map('from_json') | list }}"
+        _link: "{{ _paths.results[0].stat }}"
+      ansible.builtin.assert:
+        that:
+          # with a collector directory: the first run makes the directory and the link, the second
+          # changes nothing
+          - _mr[0].dir_changed and _mr[0].link_changed
+          - not _mr[1].dir_changed and not _mr[1].link_changed
+          - _link.islnk
+          - _link.lnk_target == _case_root ~ '/with/config/metrics/quickr_feedback.prom'
+          - _paths.results[1].stat.isdir and _paths.results[1].stat.mode == '0755'
+          # the collector reads what the backend wrote
+          - _through.stdout == 'quickr_feedback_ingest_configured 1'
+          # without one: the directory is still made, no link and no collector directory appear
+          - _mr[2].link_skipped and _mr[3].link_skipped
+          - not _paths.results[2].stat.exists
+          - _paths.results[3].stat.isdir
+        fail_msg: "runs={{ _mr }} link={{ _link }}"
         quiet: true
 
 - name: Verify - the timer gate under --check

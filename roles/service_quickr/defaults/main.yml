@@ -45,10 +45,35 @@ quickr_apns_private_key__default: ''
 # default in force.
 quickr_apns_topic__default: ''
 
-# Numeric gid the backend container runs as. The APNs key is
-# group-owned by it, so the container can read a file that is not
-# world-readable.
+# Numeric gid the backend container runs as. The APNs and App Store
+# Connect keys are group-owned by it, so the container can read a file
+# that is not world-readable.
 quickr_app_gid__default: 10001
+
+# Numeric uid the backend container runs as. It owns the metrics
+# directory, where the backend writes its feedback metrics file.
+quickr_app_uid__default: 10001
+
+# Key ID of the App Store Connect API key the backend reads TestFlight
+# feedback with. Empty turns feedback ingest off.
+quickr_asc_key_id__default: ''
+
+# Issuer ID of that API key. Empty turns feedback ingest off.
+quickr_asc_issuer_id__default: ''
+
+# The App Store Connect API key itself (the .p8 PEM text). Written to a
+# 0440 file in the directory mounted read-only into the backend, as the
+# APNs key is; never into an environment variable or the compose file.
+quickr_asc_private_key__default: ''
+
+# Apple's numeric id of the app whose feedback is read. Empty turns
+# feedback ingest off.
+quickr_asc_app_id__default: ''
+
+# Shared secret of the App Store Connect webhook, which the backend
+# verifies each delivery's HMAC with. Rendered into the 0600 settings
+# file. At least 32 characters.
+quickr_asc_webhook_secret__default: ''
 
 # Registry the images are pulled from.
 quickr_registry__default: ghcr.io
