@@ -21,6 +21,10 @@ argument_specs = ArgumentSpecs(
                 "and all-or-nothing: the team id, key id and .p8 key must all be set, or none.",
                 "Also installs a nightly pg_dump timer, so a whole-machine backup of the host",
                 "carries a logically consistent dump and not only a live data directory.",
+                "TestFlight feedback ingest is optional and all-or-nothing too: the App Store",
+                "Connect key id, issuer id, .p8 key, app id and webhook secret, or none. The",
+                "backend always gets a metrics directory of its own, linked into the textfile",
+                "collector's directory.",
             ],
             version_added="1.0",
             author=DEFAULT_AUTHOR,
@@ -147,9 +151,68 @@ argument_specs = ArgumentSpecs(
                     # An IMAGE fact: quickR's backend Dockerfile creates `app` as 10001:10001.
                     default=10001,
                     description=[
-                        "Numeric gid the backend container runs as. The APNs key is",
-                        "group-owned by it, so the container can read a file that is not",
-                        "world-readable.",
+                        "Numeric gid the backend container runs as. The APNs and App Store",
+                        "Connect keys are group-owned by it, so the container can read a file",
+                        "that is not world-readable.",
+                    ],
+                ),
+                "quickr_app_uid": OptionSpec(
+                    type="int",
+                    required=False,
+                    # An IMAGE fact, like quickr_app_gid.
+                    default=10001,
+                    description=[
+                        "Numeric uid the backend container runs as. It owns the metrics",
+                        "directory, where the backend writes its feedback metrics file.",
+                    ],
+                ),
+                # ---- App Store Connect: TestFlight feedback (optional, all-or-nothing) -----
+                "quickr_asc_key_id": OptionSpec(
+                    type="str",
+                    required=False,
+                    default="",
+                    description=[
+                        "Key ID of the App Store Connect API key the backend reads TestFlight",
+                        "feedback with. Empty turns feedback ingest off.",
+                    ],
+                ),
+                "quickr_asc_issuer_id": OptionSpec(
+                    type="str",
+                    required=False,
+                    default="",
+                    description=[
+                        "Issuer ID of that API key. Empty turns feedback ingest off."
+                    ],
+                ),
+                "quickr_asc_private_key": OptionSpec(
+                    type="str",
+                    required=False,
+                    default="",
+                    no_log=True,
+                    description=[
+                        "The App Store Connect API key itself (the .p8 PEM text). Written to a",
+                        "0440 file in the directory mounted read-only into the backend, as the",
+                        "APNs key is; never into an environment variable or the compose file.",
+                    ],
+                ),
+                "quickr_asc_app_id": OptionSpec(
+                    type="str",
+                    required=False,
+                    default="",
+                    description=[
+                        "Apple's numeric id of the app whose feedback is read. Empty turns",
+                        "feedback ingest off.",
+                    ],
+                ),
+                "quickr_asc_webhook_secret": OptionSpec(
+                    type="str",
+                    required=False,
+                    default="",
+                    no_log=True,
+                    description=[
+                        "Shared secret of the App Store Connect webhook, which the backend",
+                        "verifies each delivery's HMAC with. Rendered into the 0600 settings",
+                        "file. At least 32 characters.",
                     ],
                 ),
                 # ---- registry -----------------------------------------------------------

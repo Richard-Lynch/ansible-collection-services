@@ -1,6 +1,6 @@
 ---
 # One refusal case: include the real role with the case's images and record whether, and why, it
-# failed. The other options are valid, so only an image gate can refuse.
+# failed. The other options are valid, so only the gate the case targets can refuse.
 - name: "Include the role ({{ case.name }})"
   block:
     - name: "Include service_quickr with the {{ case.name }} images"
@@ -10,6 +10,11 @@
         quickr_backend_image: "{{ case.backend }}"
         quickr_frontend_image: "{{ case.frontend }}"
         quickr_postgres_password: "RefusalCasePassword42"
+        quickr_asc_key_id: "{{ case.asc_key_id | default('') }}"
+        quickr_asc_issuer_id: "{{ case.asc_issuer_id | default('') }}"
+        quickr_asc_private_key: "{{ case.asc_private_key | default('') }}"
+        quickr_asc_app_id: "{{ case.asc_app_id | default('') }}"
+        quickr_asc_webhook_secret: "{{ case.asc_webhook_secret | default('') }}"
     - name: "Record that {{ case.name }} was NOT refused"
       ansible.builtin.set_fact:
         _refusals: "{{ _refusals | default({}) | combine({case.name: {'failed': false, 'msg': ''}}) }}"

@@ -8,7 +8,8 @@
   address the PWA, the iOS app and MCP clients all use.
 
   No credentials in this file: it is rendered 0640 by deployment_config. The database password
-  lives in the 0600 `settings` file beside it, and the APNs key in a 0440 file under secrets/.
+  lives in the 0600 `settings` file beside it, the webhook secret in the 0600 `backend.env` (the
+  backend's alone), and the APNs and App Store Connect keys in 0440 files under secrets/.
 
   No traefik labels: routing to the web origin is the calling play's concern (a reverse proxy's
   own router file, a tunnel), and Jinja in a YAML label KEY would not be templated anyway.
@@ -43,17 +44,21 @@ services:
     # The entrypoint runs `alembic upgrade head` before uvicorn, so a new image migrates the
     # schema on its first start. Migrations are forward-only: dump before an upgrade you might
     # roll back.
+    # `settings` is shared with db; `backend.env` holds what only the backend may see.
     env_file:
       - {{ quickr_config_dir }}/settings
+      - {{ quickr_config_dir }}/backend.env
     environment:
       TZ: "{{ quickr_timezone }}"
       QUICKR_SCHEDULER_ENABLED: "{{ quickr_scheduler_enabled | bool | lower }}"
-{% if _quickr_apns_enabled | bool %}
-    # A DIRECTORY mount, not a file mount. A file-level bind pins the inode, and Ansible writes
-    # atomically (new inode), so a rotated key would never reach a container started before it.
     volumes:
+{% if _quickr_apns_enabled | bool or _quickr_asc_enabled | bool %}
+      # A DIRECTORY mount, not a file mount. A file-level bind pins the inode, and Ansible writes
+      # atomically (new inode), so a rotated key would never reach a container started before it.
       - {{ quickr_config_dir }}/secrets:/run/secrets/quickr:ro
 {% endif %}
+      # Read-write: the backend writes its feedback metrics file here (QUICKR_FEEDBACK_METRICS_DIR).
+      - {{ _quickr_metrics_dir }}:/run/quickr-metrics
     depends_on:
       db:
         condition: service_healthy

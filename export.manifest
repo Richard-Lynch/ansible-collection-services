@@ -444,6 +444,7 @@ roles/service_quickr/meta/argument_specs.yml
 roles/service_quickr/meta/main.yml
 roles/service_quickr/molecule/default/check_mode_cases.yml
 roles/service_quickr/molecule/default/converge.yml
+roles/service_quickr/molecule/default/metrics_case.yml
 roles/service_quickr/molecule/default/molecule.yml
 roles/service_quickr/molecule/default/nested_case.yml
 roles/service_quickr/molecule/default/probe_timer_gate.yml
@@ -451,9 +452,11 @@ roles/service_quickr/molecule/default/refuse_case.yml
 roles/service_quickr/molecule/default/render_variant.yml
 roles/service_quickr/molecule/default/verify.yml
 roles/service_quickr/tasks/_argspec_guards.yml
+roles/service_quickr/tasks/_metrics.yml
 roles/service_quickr/tasks/_resolve_defaults.yml
 roles/service_quickr/tasks/_timer_gate.yml
 roles/service_quickr/tasks/main.yml
+roles/service_quickr/templates/backend.env.j2
 roles/service_quickr/templates/quickr-pgdump.service.j2
 roles/service_quickr/templates/quickr-pgdump.sh.j2
 roles/service_quickr/templates/quickr-pgdump.timer.j2

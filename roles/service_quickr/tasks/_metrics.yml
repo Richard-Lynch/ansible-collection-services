@@ -1,0 +1,40 @@
+---
+# The backend writes quickr_feedback.prom here (QUICKR_FEEDBACK_METRICS_DIR, mounted read-write),
+# by writing a temporary file and renaming it, so the rename stays inside a directory the backend
+# owns and it never needs write access to the collector's directory.
+- name: Ensure the backend's metrics directory exists
+  ansible.builtin.file:
+    path: "{{ _quickr_metrics_dir }}"
+    state: directory
+    owner: "{{ quickr_app_uid }}"
+    group: "{{ quickr_app_gid }}"
+    mode: "0755"
+  register: quickr__metrics_dir
+
+- name: Look for the textfile collector's directory
+  ansible.builtin.stat:
+    path: "{{ quickr_backup_metrics_dir }}"
+  register: quickr__collector_dir
+
+# A LINK, not a copy: the collector reads the file the backend just renamed into place, so it
+# never sees a half-written one, and nothing has to run to keep a copy current. The link may
+# dangle until the backend first writes the file (a build without feedback never does); the
+# collector then reports a read error for that one file, and alerting on the metrics' absence is
+# the caller's.
+- name: Link the feedback metrics file into the collector's directory
+  ansible.builtin.file:
+    src: "{{ _quickr_metrics_dir }}/quickr_feedback.prom"
+    dest: "{{ quickr_backup_metrics_dir }}/quickr_feedback.prom"
+    state: link
+    force: true
+    follow: false
+  register: quickr__metrics_link
+  when: quickr__collector_dir.stat.isdir | default(false)
+
+- name: Say so when there is no collector directory to link into
+  ansible.builtin.debug:
+    msg: >-
+      {{ quickr_backup_metrics_dir }} does not exist, so quickr_feedback.prom is not linked into
+      it and no collector reads the feedback metrics. Set quickr_backup_metrics_dir to the textfile
+      collector's directory.
+  when: not (quickr__collector_dir.stat.isdir | default(false))

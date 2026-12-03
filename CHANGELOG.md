@@ -9,6 +9,18 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.5.0] — 2026-12-03
+
+### Added
+
+- `service_quickr`: TestFlight feedback ingest. Five new options, all-or-nothing like APNs: `quickr_asc_key_id`, `quickr_asc_issuer_id`, `quickr_asc_private_key` (the App Store Connect API `.p8`, written to `secrets/asc.p8` `0440` and group-owned by `quickr_app_gid`, in the existing read-only secrets mount), `quickr_asc_app_id` and `quickr_asc_webhook_secret`. When all are set they render as `QUICKR_ASC_KEY_ID`, `QUICKR_ASC_ISSUER_ID`, `QUICKR_ASC_KEY_P8_FILE`, `QUICKR_ASC_APP_ID` and `QUICKR_ASC_WEBHOOK_SECRET` into a new `0600` env file, `backend.env`, that only the backend loads (the db container shares `settings`, and must not see the webhook secret). The role refuses a partial set (naming what is missing), a key without a PEM header and a webhook secret shorter than 32 characters. A changed key restarts the backend.
+- `service_quickr`: a metrics directory for the backend, `<quickr_config_dir>/metrics` (`0755`, owned by the new `quickr_app_uid`, default `10001`), mounted read-write at `/run/quickr-metrics` and named by `QUICKR_FEEDBACK_METRICS_DIR`, which `backend.env` always carries. `<quickr_backup_metrics_dir>/quickr_feedback.prom` is a symlink to the file the backend writes there, made only when that directory exists.
+
+### Changed
+
+- `service_quickr`: the secrets directory exists while APNs or feedback is on, and each key file is removed when its own feature is off; the directory is removed when both are. Previously turning APNs off removed the whole directory.
+- `service_quickr`: the backend always has a `volumes:` entry (the metrics directory) and a second `env_file` (`backend.env`), so its compose service changes on the first converge with this version and compose recreates it.
+
 ## [2.4.3] — 2026-12-03
 
 ### Fixed

@@ -32,8 +32,9 @@
 
     # Include-level `vars:` rather than set_fact, so nothing from one variant can leak into the
     # next: set_fact would persist for the play and outrank the second include's values.
-    # `_quickr_apns_enabled` is the role's derived fact, given here as an INPUT per variant.
-    - name: Render the FIRST variant (a typical deployment's values, APNs on)
+    # `_quickr_apns_enabled`, `_quickr_asc_enabled` and `_quickr_metrics_dir` are the role's derived
+    # facts, given here as INPUTS per variant.
+    - name: Render the FIRST variant (a typical deployment's values, APNs and feedback on)
       ansible.builtin.include_tasks: render_variant.yml
       vars:
         variant: first
@@ -54,12 +55,18 @@
         quickr_backup_keep_days: 14
         quickr_backup_on_calendar: "*-*-* 02:15:00"
         quickr_backup_metrics_dir: /var/lib/node_exporter/textfile_collector
+        quickr_asc_key_id: ASCKEY0001
+        quickr_asc_issuer_id: 00000000-0000-4000-8000-000000000001
+        quickr_asc_app_id: "1234567890"
+        quickr_asc_webhook_secret: molecule-webhook-secret-0123456789abcdef
         _quickr_apns_enabled: true
+        _quickr_asc_enabled: true
+        _quickr_metrics_dir: /opt/quickr/metrics
 
     # Every value differs from the first variant. verify.yml asserts none of the first variant's
     # values appears in this render — which is what proves the role works on a second machine with
     # only inventory changes.
-    - name: Render the SECOND-CALLER variant (different values, APNs off)
+    - name: Render the SECOND-CALLER variant (different values, APNs and feedback off)
       ansible.builtin.include_tasks: render_variant.yml
       vars:
         variant: second
@@ -79,7 +86,13 @@
         quickr_backup_keep_days: 3
         quickr_backup_on_calendar: "*-*-* 04:00:00"
         quickr_backup_metrics_dir: /srv/habits-metrics
+        quickr_asc_key_id: ""
+        quickr_asc_issuer_id: ""
+        quickr_asc_app_id: ""
+        quickr_asc_webhook_secret: ""
         _quickr_apns_enabled: false
+        _quickr_asc_enabled: false
+        _quickr_metrics_dir: /srv/habits/metrics
 
     # Rendered to be RUN, not read: verify.yml executes this dump script against a stub `docker`
     # (pass, fail, empty, unreadable), so the backup metric the QuickrBackup* alerts read is
@@ -104,7 +117,13 @@
         quickr_backup_keep_days: 3
         quickr_backup_on_calendar: "*-*-* 04:00:00"
         quickr_backup_metrics_dir: "{{ render_root }}/exec/metrics"
+        quickr_asc_key_id: ""
+        quickr_asc_issuer_id: ""
+        quickr_asc_app_id: ""
+        quickr_asc_webhook_secret: ""
         _quickr_apns_enabled: false
+        _quickr_asc_enabled: false
+        _quickr_metrics_dir: /srv/dumptest/metrics
 
     # ---- the image gates, on the REAL role ------------------------------------------------
     # Each include must be refused before any task touches the host. verify asserts each was
@@ -127,8 +146,85 @@
       loop_control:
         loop_var: case
 
+    # ---- the feedback gates, on the REAL role ------------------------------------------------
+    # Valid images and password, so only a feedback gate can refuse. Each case is one way to get
+    # the five feedback options wrong; verify asserts the refusing gate by its message.
+    - name: REFUSE — feedback half-configured, a key that is not a PEM, a short webhook secret
+      ansible.builtin.include_tasks: refuse_case.yml
+      loop:
+        - name: asc_half
+          backend: "{{ _good_backend }}"
+          frontend: "{{ _good_frontend }}"
+          asc_key_id: ASCKEY0001
+          asc_app_id: "1234567890"
+        - name: asc_not_pem
+          backend: "{{ _good_backend }}"
+          frontend: "{{ _good_frontend }}"
+          asc_key_id: ASCKEY0001
+          asc_issuer_id: 00000000-0000-4000-8000-000000000001
+          asc_private_key: '"not a key"'
+          asc_app_id: "1234567890"
+          asc_webhook_secret: molecule-webhook-secret-0123456789abcdef
+        - name: asc_short_secret
+          backend: "{{ _good_backend }}"
+          frontend: "{{ _good_frontend }}"
+          asc_key_id: ASCKEY0001
+          asc_issuer_id: 00000000-0000-4000-8000-000000000001
+          asc_private_key: "{{ _fake_pem }}"
+          asc_app_id: "1234567890"
+          asc_webhook_secret: short-secret
+      loop_control:
+        loop_var: case
+      vars:
+        _good_backend: "ghcr.io/example/quickr-backend:0123456789abcdef0123456789abcdef01234567@sha256:{{ 'a' * 64 }}"
+        _good_frontend: "ghcr.io/example/quickr-frontend:0123456789abcdef0123456789abcdef01234567@sha256:{{ 'b' * 64 }}"
+        # Only the header and footer are checked; the body is not a key.
+        _fake_pem: "-----BEGIN {{ 'PRIVATE KEY' }}-----\nnot-a-real-key\n-----END {{ 'PRIVATE KEY' }}-----"
+
     - name: Keep the refusal results for verify
       ansible.builtin.copy:
         dest: "{{ render_root }}/refusals.json"
         content: "{{ _refusals | default({}) | to_json }}"
         mode: "0644"
+
+# The metrics directory and its link into the collector's directory: the role's own tasks file,
+# run against scratch directories, owned by whoever runs the scenario (a chown to the image's uid
+# needs root). Run twice per case, so the second run proves the tasks converge.
+- name: Converge — the feedback metrics directory and link
+  hosts: localhost
+  gather_facts: false
+  vars:
+    render_root: /tmp/molecule-qr
+    _case_root: /tmp/molecule-qr/metrics
+  tasks:
+    - name: Read the uid and gid the scenario runs as
+      ansible.builtin.command:
+        argv: [id, -u]
+      register: _uid
+      changed_when: false
+
+    - name: Read the gid
+      ansible.builtin.command:
+        argv: [id, -g]
+      register: _gid
+      changed_when: false
+
+    - name: Create the case roots (a collector directory only for the first case)
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ _case_root }}/with/config"
+        - "{{ _case_root }}/with/collector"
+        - "{{ _case_root }}/without/config"
+
+    - name: Run the metrics tasks twice per case
+      ansible.builtin.include_tasks: metrics_case.yml
+      loop:
+        - with/1
+        - with/2
+        - without/1
+        - without/2
+      loop_control:
+        loop_var: run

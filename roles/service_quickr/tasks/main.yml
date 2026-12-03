@@ -22,6 +22,21 @@
       {{ (quickr_apns_team_id | length > 0)
          and (quickr_apns_key_id | length > 0)
          and (quickr_apns_private_key | length > 0) }}
+    # TestFlight feedback ingest, all-or-nothing for the same reason: the backend treats a partial
+    # set as unset (it logs one warning and answers the webhook 503), so feedback would silently
+    # stop arriving. The names of the missing ones feed the gate's message.
+    _quickr_asc_missing: >-
+      {{ {'quickr_asc_key_id': quickr_asc_key_id, 'quickr_asc_issuer_id': quickr_asc_issuer_id,
+          'quickr_asc_private_key': quickr_asc_private_key, 'quickr_asc_app_id': quickr_asc_app_id,
+          'quickr_asc_webhook_secret': quickr_asc_webhook_secret}
+         | dict2items | selectattr('value', 'equalto', '') | map(attribute='key') | list }}
+    _quickr_asc_enabled: >-
+      {{ (quickr_asc_key_id | length > 0)
+         and (quickr_asc_issuer_id | length > 0)
+         and (quickr_asc_private_key | length > 0)
+         and (quickr_asc_app_id | length > 0)
+         and (quickr_asc_webhook_secret | length > 0) }}
+    _quickr_metrics_dir: "{{ quickr_config_dir }}/metrics"
 
 # ---------------------------------------------------------------------------------------
 # Preflight
@@ -78,6 +93,10 @@
     _quickr_apns_key_is_pem: >-
       {{ (quickr_apns_private_key | trim).startswith('-----BEGIN ' ~ 'PRIVATE KEY-----')
          and (quickr_apns_private_key | trim).endswith('-----END ' ~ 'PRIVATE KEY-----') }}
+    _quickr_asc_key_is_pem: >-
+      {{ (quickr_asc_private_key | trim).startswith('-----BEGIN ' ~ 'PRIVATE KEY-----')
+         and (quickr_asc_private_key | trim).endswith('-----END ' ~ 'PRIVATE KEY-----') }}
+    _quickr_asc_secret_len: "{{ quickr_asc_webhook_secret | length }}"
   no_log: true
 
 - name: HARD GATE — the database password must be set and not trivial
@@ -117,6 +136,40 @@
       a double quote, the value was read with its surrounding quotes; strip them where it is read.
     quiet: true
   when: _quickr_apns_enabled | bool
+
+- name: HARD GATE — TestFlight feedback ingest is all or nothing
+  ansible.builtin.assert:
+    that:
+      - _quickr_asc_enabled | bool or _quickr_asc_missing | length == 5
+    fail_msg: >-
+      TestFlight feedback is half-configured: {{ _quickr_asc_missing | join(', ') }} unset. The
+      backend would treat the whole set as unset, answer the webhook 503 and never read feedback,
+      with one warning at startup. Set all five, or none.
+    quiet: true
+
+- name: HARD GATE — the App Store Connect key must be a PEM private key
+  # The same check as the APNs key's, for the same reason: the backend logs a key-load error and
+  # runs with ingest off.
+  ansible.builtin.assert:
+    that:
+      - _quickr_asc_key_is_pem | bool
+    fail_msg: >-
+      quickr_asc_private_key does not look like an App Store Connect .p8 key (PKCS#8 PEM). If it
+      starts with a double quote, the value was read with its surrounding quotes; strip them where
+      it is read.
+    quiet: true
+  when: _quickr_asc_enabled | bool
+
+- name: HARD GATE — the webhook secret must not be trivial
+  # It is the only thing that authorises a webhook delivery, so a short one is a guessable gate.
+  ansible.builtin.assert:
+    that:
+      - _quickr_asc_secret_len | int >= 32
+    fail_msg: >-
+      quickr_asc_webhook_secret is {{ _quickr_asc_secret_len }} characters; it must be at least
+      32. A generated value from a secret store is what this expects.
+    quiet: true
+  when: _quickr_asc_enabled | bool
 
 # ---------------------------------------------------------------------------------------
 # Registry
@@ -166,8 +219,20 @@
     mode: "0600"
   no_log: true
 
-# The secrets directory is GROUP-owned by the backend's uid, so the key can be 0440 rather than
-# the world-readable 0644 quickR's own docs suggest for a bind-mounted file.
+# The backend's own env file: the feedback settings, the webhook secret among them, which the db
+# container (it shares `settings`) has no business seeing.
+- name: Render the backend-only env file (0600; holds the webhook secret)
+  ansible.builtin.template:
+    src: backend.env.j2
+    dest: "{{ quickr_config_dir }}/backend.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+# The secrets directory is GROUP-owned by the backend's uid, so each key can be 0440 rather than
+# the world-readable 0644 quickR's own docs suggest for a bind-mounted file. It holds the APNs key
+# and the App Store Connect key; each is written only while its feature is on.
 - name: Ensure the secrets directory exists
   ansible.builtin.file:
     path: "{{ quickr_config_dir }}/secrets"
@@ -175,7 +240,7 @@
     owner: root
     group: "{{ quickr_app_gid }}"
     mode: "0750"
-  when: _quickr_apns_enabled | bool
+  when: _quickr_apns_enabled | bool or _quickr_asc_enabled | bool
 
 - name: Write the APNs key
   ansible.builtin.copy:
@@ -188,12 +253,42 @@
   no_log: true
   when: _quickr_apns_enabled | bool
 
-# Turning APNs off must take the key away too, or a disabled config leaves a credential on disk.
-- name: Remove the APNs key when APNs is off
+- name: Write the App Store Connect key
+  ansible.builtin.copy:
+    content: "{{ quickr_asc_private_key | trim }}\n"
+    dest: "{{ quickr_config_dir }}/secrets/asc.p8"
+    owner: root
+    group: "{{ quickr_app_gid }}"
+    mode: "0440"
+  register: quickr__asc_key
+  no_log: true
+  when: _quickr_asc_enabled | bool
+
+# Turning a feature off must take its key away too, or a disabled config leaves a credential on
+# disk. One feature off removes its own file; both off remove the directory.
+- name: Remove the key of each feature that is off
+  ansible.builtin.file:
+    path: "{{ quickr_config_dir }}/secrets/{{ item.file }}"
+    state: absent
+  loop:
+    - file: apns.p8
+      enabled: "{{ _quickr_apns_enabled | bool }}"
+    - file: asc.p8
+      enabled: "{{ _quickr_asc_enabled | bool }}"
+  loop_control:
+    label: "{{ item.file }}"
+  when: not (item.enabled | bool)
+
+- name: Remove the secrets directory when no feature needs it
   ansible.builtin.file:
     path: "{{ quickr_config_dir }}/secrets"
     state: absent
-  when: not (_quickr_apns_enabled | bool)
+  when: not (_quickr_apns_enabled | bool or _quickr_asc_enabled | bool)
+
+# The backend's metrics directory and its link into the textfile collector's directory, in their
+# own file so the molecule scenario runs these exact tasks against scratch directories.
+- name: Set up the feedback metrics directory and link
+  ansible.builtin.include_tasks: _metrics.yml
 
 # ---------------------------------------------------------------------------------------
 # Converge
@@ -208,16 +303,16 @@
     recreate: auto
     # Deliberately NO `wait:`: the read-backs below retry, and they prove more than "healthy".
 
-# The APNs key is not part of the compose config (it is a file in a mounted directory), so a
-# rotated key changes nothing compose can see. The backend loads it at startup: restart it.
-- name: Restart the backend when the APNs key changed
+# The keys are not part of the compose config (each is a file in a mounted directory), so a
+# rotated key changes nothing compose can see. The backend loads both at startup: restart it.
+- name: Restart the backend when the APNs or App Store Connect key changed
   community.docker.docker_compose_v2:
     project_src: "{{ quickr_config_dir }}"
     services: [backend]
     state: restarted
   # Inline, not a handler: a handler runs at play end, AFTER the read-back of apns_enabled below,
   # which would then assert against a backend still holding the old key.
-  when: quickr__apns_key.changed | default(false) # noqa: no-handler
+  when: (quickr__apns_key.changed | default(false)) or (quickr__asc_key.changed | default(false)) # noqa: no-handler
 
 # ---------------------------------------------------------------------------------------
 # Backups: nightly pg_dump, so a whole-machine backup carries a consistent logical dump

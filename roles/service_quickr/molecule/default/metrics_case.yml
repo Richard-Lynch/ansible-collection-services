@@ -1,0 +1,20 @@
+---
+# One run of the role's tasks/_metrics.yml for a case under /tmp/molecule-qr/metrics/<case>, with
+# its result kept for verify. `run` is "<case>/<n>".
+- name: "Run the metrics tasks ({{ run }})"
+  ansible.builtin.include_tasks: "{{ playbook_dir }}/../../tasks/_metrics.yml"
+  vars:
+    _case: "{{ run.split('/')[0] }}"
+    _quickr_metrics_dir: "{{ _case_root }}/{{ _case }}/config/metrics"
+    quickr_backup_metrics_dir: "{{ _case_root }}/{{ _case }}/collector"
+    quickr_app_uid: "{{ _uid.stdout | int }}"
+    quickr_app_gid: "{{ _gid.stdout | int }}"
+
+- name: "Record whether run {{ run }} changed anything"
+  ansible.builtin.copy:
+    dest: "{{ _case_root }}/{{ run | replace('/', '-') }}.json"
+    content: >-
+      {{ {'dir_changed': quickr__metrics_dir.changed | default(false),
+          'link_changed': quickr__metrics_link.changed | default(false),
+          'link_skipped': quickr__metrics_link.skipped | default(false)} | to_json }}
+    mode: "0644"
