@@ -1,0 +1,117 @@
+---
+# The read-backs under --check, against a fake gateway serving the endpoints they read.
+#
+# Every read is a GET and must run under --check, so the gates have something to assert on. A
+# config change that --check did not apply leaves the proxy serving the OLD config, so the gates
+# comparing the loaded config must defer (the drift is the config task's `changed`) rather than
+# fail; every other combination must still compare, and fail on a missing alias.
+- name: Verify - the read-backs under --check
+  hosts: localhost
+  gather_facts: false
+  vars:
+    case_dir: /tmp/molecule-litellm-check
+    probe: "{{ playbook_dir }}/probe_readbacks.yml"
+    # Two fake gateways: one serving every configured name, one whose model list lacks the alias.
+    port_full: 18471
+    port_no_alias: 18472
+    routes_common:
+      /health/liveliness: "I'm alive!"
+      /health: {status: true}
+      /search_tools/list: {search_tools: [{search_tool_name: brave-search}]}
+      /v1/mcp/server: [{server_name: context7}]
+    routes:
+      full: "{{ routes_common | combine({'/v1/models': {'data': [{'id': 'gw-chat'}, {'id': 'claude-x'}]}}) }}"
+      no_alias: "{{ routes_common | combine({'/v1/models': {'data': [{'id': 'claude-x'}]}}) }}"
+    base:
+      role_tasks: "{{ playbook_dir }}/../../tasks"
+      litellm_master_key: "sk-molecule-master-key-placeholder"
+      litellm__providers_present: [anthropic]
+      litellm_model_aliases: [{name: gw-chat, model: anthropic/claude-x}]
+      litellm_brave_search_api_key: "molecule-brave-placeholder"
+      litellm_brave_search_tool_name: brave-search
+      litellm_mcp_context7_enabled: true
+    gate_fail: does not list the aliases
+    deferred: deferred to a real run
+  tasks:
+    - name: Create the case directory
+      ansible.builtin.file:
+        path: "{{ case_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Write each fake gateway's routes
+      ansible.builtin.copy:
+        dest: "{{ case_dir }}/routes-{{ item }}.json"
+        content: "{{ routes[item] | to_json }}"
+        mode: "0644"
+      loop: [full, no_alias]
+
+    - name: Start the fake gateways
+      ansible.builtin.shell:
+        cmd: >-
+          nohup {{ ansible_playbook_python }} {{ playbook_dir }}/fake_gateway.py {{ item.port }}
+          {{ case_dir }}/routes-{{ item.name }}.json > /dev/null 2>&1 & echo $!
+      loop:
+        - {name: full, port: "{{ port_full }}"}
+        - {name: no_alias, port: "{{ port_no_alias }}"}
+      register: _gateways
+      changed_when: true
+
+    - name: Wait for the fake gateways to listen
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ item }}"
+        timeout: 30
+      loop: ["{{ port_full }}", "{{ port_no_alias }}"]
+
+    # always: a failing case must not leave the fake gateways listening.
+    - name: Run the cases, then stop the fake gateways
+      block:
+        - name: Run each case
+          ansible.builtin.include_tasks: nested_case.yml
+          loop_control: {loop_var: case, label: "{{ case.name }}"}
+          loop:
+            # The defect: under --check every read was skipped and the first gate failed on nothing.
+            - name: check-unchanged-full
+              probe: "{{ probe }}"
+              check: true
+              pass: true
+              # The include, the decision, five reads and six gates; only the deferral note skips.
+              expect: "ok=13   changed=0    unreachable=0    failed=0    skipped=1"
+              vars: "{{ base | combine({'litellm_host_port': port_full, 'litellm_open_webui_host_port': port_full,
+                                        'litellm__config_changed': false}) }}"
+            - name: check-config-changed-no-alias
+              probe: "{{ probe }}"
+              check: true
+              pass: true
+              expect: "{{ deferred }}"
+              vars: "{{ base | combine({'litellm_host_port': port_no_alias, 'litellm_open_webui_host_port': port_no_alias,
+                                        'litellm__config_changed': true}) }}"
+            # Near-miss: --check alone does not excuse an alias the running proxy lacks.
+            - name: check-unchanged-no-alias
+              probe: "{{ probe }}"
+              check: true
+              pass: false
+              expect: "{{ gate_fail }}"
+              vars: "{{ base | combine({'litellm_host_port': port_no_alias, 'litellm_open_webui_host_port': port_no_alias,
+                                        'litellm__config_changed': false}) }}"
+            # Near-miss: outside --check the config change was applied, so a missing alias is a failure.
+            - name: real-config-changed-no-alias
+              probe: "{{ probe }}"
+              check: false
+              pass: false
+              expect: "{{ gate_fail }}"
+              vars: "{{ base | combine({'litellm_host_port': port_no_alias, 'litellm_open_webui_host_port': port_no_alias,
+                                        'litellm__config_changed': true}) }}"
+      always:
+        - name: Stop the fake gateways
+          ansible.builtin.command:
+            argv: [kill, "{{ item.stdout }}"]
+          loop: "{{ _gateways.results }}"
+          loop_control: {label: "{{ item.item.name }}"}
+          changed_when: true
+
+    - name: Clean up the case directory
+      ansible.builtin.file:
+        path: "{{ case_dir }}"
+        state: absent

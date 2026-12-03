@@ -1,0 +1,36 @@
+---
+# The dump timer's gate. Expects `quickr__timer_state` (a `systemctl show` of ActiveState and
+# UnitFileState), `quickr__timer_units` (the unit files' render) and `quickr__timer_enable` (the
+# enable task's result).
+#
+# Under --check a unit render or an enable that reports `changed` did nothing, so the live unit is
+# the state BEFORE the change and cannot satisfy the gate by construction. That `changed` already
+# reports the drift, so the gate records that its comparison is deferred to a real run instead of
+# failing a correct dry run. The gate still RUNS (a skipped HARD GATE reads as "cannot tell"), and
+# a real run, or a --check run that would change nothing, always asserts the live state.
+- name: Decide whether the timer's state can be asserted on this run
+  ansible.builtin.set_fact:
+    quickr__timer_deferred: >-
+      {{ (ansible_check_mode | bool)
+         and ((quickr__timer_units.changed | default(false) | bool)
+              or (quickr__timer_enable.changed | default(false) | bool)) }}
+
+- name: Report a timer gate deferred by --check
+  ansible.builtin.debug:
+    msg: >-
+      --check: the run would change quickr-pgdump's units or start/enable the timer, so its live
+      state ({{ quickr__timer_state.stdout_lines }}) is not the converged one yet; the timer gate is
+      deferred to a real run. The units' or the enable's `changed` is the drift.
+  when: quickr__timer_deferred | bool
+
+- name: HARD GATE — the dump timer must be active and enabled
+  # From the unit's own state, not from the task having run: a timer can be enabled and still
+  # inactive if its unit file failed to parse.
+  ansible.builtin.assert:
+    that:
+      - "(quickr__timer_deferred | bool) or ('ActiveState=active' in quickr__timer_state.stdout_lines)"
+      - "(quickr__timer_deferred | bool) or ('UnitFileState=enabled' in quickr__timer_state.stdout_lines)"
+    fail_msg: >-
+      quickr-pgdump.timer reports {{ quickr__timer_state.stdout_lines }}, so no nightly dump will
+      be made. Check `systemctl status quickr-pgdump.timer`.
+    quiet: true

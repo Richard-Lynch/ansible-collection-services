@@ -1,0 +1,33 @@
+---
+# Read-back of the rendered catalogue. Expects `_mcp_render` (the render task's result) and
+# `_mcp_doc` (the validated document).
+#
+# Under --check a render that reports `changed` writes nothing, so the file on disk is still the
+# OLD document (or none) and a read-back cannot match it by construction. The render's own
+# `changed` already reports that drift, so the gate records that its comparison is deferred to a
+# real run instead of failing a correct dry run. The gate still RUNS (a skipped HARD GATE reads as
+# "cannot tell"), and a real run, or a --check run whose render is unchanged, always compares.
+- name: Decide whether the read-back can be compared on this run
+  ansible.builtin.set_fact:
+    _mcp_readback_deferred: "{{ (ansible_check_mode | bool) and (_mcp_render.changed | bool) }}"
+
+- name: Report a read-back deferred by --check
+  ansible.builtin.debug:
+    msg: >-
+      --check: the render would change {{ mcp_clients_file }}, so the file on disk is not the
+      validated document yet; the read-back is deferred to a real run. The render's `changed`
+      is the drift.
+  when: _mcp_readback_deferred | bool
+
+- name: Read the document back
+  ansible.builtin.slurp:
+    src: "{{ mcp_clients_file }}"
+  register: _mcp_readback
+  when: not (_mcp_readback_deferred | bool)
+
+- name: HARD GATE — the file on disk is the validated document
+  ansible.builtin.assert:
+    that:
+      - (_mcp_readback_deferred | bool) or ((_mcp_readback.content | b64decode | from_json) == _mcp_doc)
+    fail_msg: "{{ mcp_clients_file }} does not read back as the validated catalogue."
+    quiet: true

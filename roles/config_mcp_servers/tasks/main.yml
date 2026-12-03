@@ -31,18 +31,10 @@
     dest: "{{ mcp_clients_file }}"
     content: "{{ _mcp_doc | to_nice_json(sort_keys=true) }}\n"
     mode: "0644"
+  register: _mcp_render
 
-- name: Read the document back
-  ansible.builtin.slurp:
-    src: "{{ mcp_clients_file }}"
-  register: _mcp_readback
-
-- name: HARD GATE — the file on disk is the validated document
-  ansible.builtin.assert:
-    that:
-      - (_mcp_readback.content | b64decode | from_json) == _mcp_doc
-    fail_msg: "{{ mcp_clients_file }} does not read back as the validated catalogue."
-    quiet: true
+- name: Read the document back and gate on it
+  ansible.builtin.include_tasks: _readback_gate.yml
 
 - name: Report the catalogue
   ansible.builtin.debug:

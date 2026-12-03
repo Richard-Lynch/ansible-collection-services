@@ -73,3 +73,6 @@
           - literal_case == 'refused'
           - not bad_stat.stat.exists
         quiet: true
+
+- name: Verify - the read-back gate under --check
+  ansible.builtin.import_playbook: check_mode_cases.yml

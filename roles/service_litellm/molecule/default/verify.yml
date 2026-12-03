@@ -487,3 +487,6 @@
       ansible.builtin.file:
         path: "{{ render_root }}"
         state: absent
+
+- name: Verify - the read-backs under --check
+  ansible.builtin.import_playbook: check_mode_cases.yml

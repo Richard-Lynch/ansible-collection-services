@@ -1,0 +1,68 @@
+---
+# The dump timer's gate under --check. A unit render or an enable that reports `changed` under
+# --check did nothing, so the gate must defer (the drift is that `changed`) rather than fail; every
+# other combination must still assert the live state, and fail on a timer that is not running.
+- name: Verify - the timer gate under --check
+  hosts: localhost
+  gather_facts: false
+  vars:
+    case_dir: /tmp/molecule-qr-check
+    probe: "{{ playbook_dir }}/probe_timer_gate.yml"
+    inactive: {quickr__timer_state: {stdout_lines: [ActiveState=inactive, UnitFileState=]}}
+    healthy: {quickr__timer_state: {stdout_lines: [ActiveState=active, UnitFileState=enabled]}}
+    unchanged: {quickr__timer_units: {changed: false}, quickr__timer_enable: {changed: false}}
+    units_changed: {quickr__timer_units: {changed: true}, quickr__timer_enable: {changed: false}}
+    enable_changed: {quickr__timer_units: {changed: false}, quickr__timer_enable: {changed: true}}
+    base: {role_tasks: "{{ playbook_dir }}/../../tasks"}
+    gate_fail: so no nightly dump will be made
+    deferred: the timer gate is deferred to a real run
+  tasks:
+    - name: Create the case directory
+      ansible.builtin.file:
+        path: "{{ case_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Run each case
+      ansible.builtin.include_tasks: nested_case.yml
+      loop_control: {loop_var: case, label: "{{ case.name }}"}
+      loop:
+        # The defect's shape: --check would install the units, so the live timer is not there yet.
+        - name: check-units-changed-inactive
+          probe: "{{ probe }}"
+          check: true
+          pass: true
+          expect: "{{ deferred }}"
+          vars: "{{ base | combine(inactive, units_changed) }}"
+        - name: check-enable-changed-inactive
+          probe: "{{ probe }}"
+          check: true
+          pass: true
+          expect: "{{ deferred }}"
+          vars: "{{ base | combine(inactive, enable_changed) }}"
+        # Near-miss: --check alone does not excuse a timer that nothing would start.
+        - name: check-unchanged-inactive
+          probe: "{{ probe }}"
+          check: true
+          pass: false
+          expect: "{{ gate_fail }}"
+          vars: "{{ base | combine(inactive, unchanged) }}"
+        # Near-miss: outside --check the enable acted, so an inactive timer is a failure.
+        - name: real-enable-changed-inactive
+          probe: "{{ probe }}"
+          check: false
+          pass: false
+          expect: "{{ gate_fail }}"
+          vars: "{{ base | combine(inactive, enable_changed) }}"
+        # ok=3: the include, the decision and the gate; only the deferral note skips.
+        - name: check-unchanged-healthy
+          probe: "{{ probe }}"
+          check: true
+          pass: true
+          expect: "ok=3    changed=0    unreachable=0    failed=0    skipped=1"
+          vars: "{{ base | combine(healthy, unchanged) }}"
+
+    - name: Clean up the case directory
+      ansible.builtin.file:
+        path: "{{ case_dir }}"
+        state: absent
