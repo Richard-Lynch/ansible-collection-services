@@ -48,6 +48,9 @@
       OWUI_METHOD: GET
       OWUI_PATH: /openai/config
   register: litellm__owui_get
+  # A GET through the admin API client: it only reads, so it runs under --check too and the
+  # gate below has a list to assert on.
+  check_mode: false
   changed_when: false
   no_log: true
 

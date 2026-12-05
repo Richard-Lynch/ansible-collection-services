@@ -1,0 +1,125 @@
+---
+# Three gates under --check, each run in a nested ansible-playbook so `--check` is the real flag.
+# A gate whose change --check did not apply defers (and the drift is reported); every other
+# combination still compares, and fails on a wrong answer.
+- name: Verify - the gates under --check
+  hosts: localhost
+  gather_facts: false
+  vars:
+    case_dir: /tmp/molecule-hermes-check
+    base:
+      role_tasks: "{{ playbook_dir }}/../../tasks"
+      hermes_container_name: hermes
+    models_ok: {hermes__models: {status: 200, content: '{"data": [{"id": "m"}]}'}}
+    models_refused: {hermes__models: {status: 401, content: '{"error": "refused"}'}}
+    models_no_answer: {hermes__models: {status: -1}}
+    hooks_expected: {hermes_hooks_expected: [hook-a, hook-b]}
+    gauge_two: {hermes__health_prom: {content: "{{ 'hermes_hooks_registered 2\n' | b64encode }}"}}
+    gauge_one: {hermes__health_prom: {content: "{{ 'hermes_hooks_registered 1\n' | b64encode }}"}}
+    probe_two: {hermes__hooks_prom: {stdout: hermes_hooks_registered=2 expected=2 probe_ok=1}}
+    probe_one: {hermes__hooks_prom: {stdout: hermes_hooks_registered=1 expected=2 probe_ok=1}}
+    seed_pending: {hermes__cron_plan: {create: [{name: job-a}], edit: []}}
+    seed_none: {hermes__cron_plan: {create: [], edit: []}}
+    store_lacks: {hermes__cron_after: {create: [{name: job-a}], edit: []}}
+    store_holds: {hermes__cron_after: {create: [], edit: []}}
+    hooks_fail: expected hook(s) allowed
+    cron_fail: the cron store still lacks
+  tasks:
+    - name: Create the case directory
+      ansible.builtin.file:
+        path: "{{ case_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Run each case
+      ansible.builtin.include_tasks: nested_case.yml
+      loop_control:
+        loop_var: case
+        label: "{{ case.name }}"
+      loop:
+        # /v1/models: a pending config change under --check defers `drift`, and only `drift`.
+        - name: models-check-config-changed-refused
+          probe: "{{ playbook_dir }}/probe_models_gate.yml"
+          check: true
+          pass: true
+          expect: verdict=drift
+          vars: "{{ base | combine(models_refused, {'hermes__config_changed': true}) }}"
+        - name: models-check-unchanged-refused
+          probe: "{{ playbook_dir }}/probe_models_gate.yml"
+          check: true
+          pass: false
+          expect: "DRIFT:"
+          vars: "{{ base | combine(models_refused, {'hermes__config_changed': false}) }}"
+        - name: models-real-config-changed-refused
+          probe: "{{ playbook_dir }}/probe_models_gate.yml"
+          check: false
+          pass: false
+          expect: "DRIFT:"
+          vars: "{{ base | combine(models_refused, {'hermes__config_changed': true}) }}"
+        - name: models-check-config-changed-no-answer
+          probe: "{{ playbook_dir }}/probe_models_gate.yml"
+          check: true
+          pass: false
+          expect: "CANNOT TELL:"
+          vars: "{{ base | combine(models_no_answer, {'hermes__config_changed': true}) }}"
+        - name: models-check-unchanged-ok
+          probe: "{{ playbook_dir }}/probe_models_gate.yml"
+          check: true
+          pass: true
+          expect: verdict=matches
+          vars: "{{ base | combine(models_ok, {'hermes__config_changed': false}) }}"
+        # Hooks: --check reads the timer's gauge file; a real run reads this run's probe.
+        - name: hooks-check-gauge-complete
+          probe: "{{ playbook_dir }}/probe_hooks_gate.yml"
+          check: true
+          pass: true
+          expect: "failed=0"
+          vars: "{{ base | combine(hooks_expected, gauge_two) }}"
+        - name: hooks-check-gauge-short
+          probe: "{{ playbook_dir }}/probe_hooks_gate.yml"
+          check: true
+          pass: false
+          expect: "{{ hooks_fail }}"
+          vars: "{{ base | combine(hooks_expected, gauge_one, probe_two) }}"
+        - name: hooks-real-probe-complete
+          probe: "{{ playbook_dir }}/probe_hooks_gate.yml"
+          check: false
+          pass: true
+          expect: "failed=0"
+          vars: "{{ base | combine(hooks_expected, gauge_one, probe_two) }}"
+        - name: hooks-real-probe-short
+          probe: "{{ playbook_dir }}/probe_hooks_gate.yml"
+          check: false
+          pass: false
+          expect: "{{ hooks_fail }}"
+          vars: "{{ base | combine(hooks_expected, gauge_two, probe_one) }}"
+        # Cron seed: --check defers only a seed it would create or edit, and reports it changed.
+        - name: cron-check-pending
+          probe: "{{ playbook_dir }}/probe_cron_gate.yml"
+          check: true
+          pass: true
+          expect: "changed=1"
+          vars: "{{ base | combine(seed_pending, store_lacks) }}"
+        - name: cron-check-nothing-pending-store-lacks
+          probe: "{{ playbook_dir }}/probe_cron_gate.yml"
+          check: true
+          pass: false
+          expect: "{{ cron_fail }}"
+          vars: "{{ base | combine(seed_none, store_lacks) }}"
+        - name: cron-real-pending-store-lacks
+          probe: "{{ playbook_dir }}/probe_cron_gate.yml"
+          check: false
+          pass: false
+          expect: "{{ cron_fail }}"
+          vars: "{{ base | combine(seed_pending, store_lacks) }}"
+        - name: cron-real-pending-store-holds
+          probe: "{{ playbook_dir }}/probe_cron_gate.yml"
+          check: false
+          pass: true
+          expect: "failed=0"
+          vars: "{{ base | combine(seed_pending, store_holds) }}"
+
+    - name: Clean up the case directory
+      ansible.builtin.file:
+        path: "{{ case_dir }}"
+        state: absent

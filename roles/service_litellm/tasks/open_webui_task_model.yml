@@ -23,6 +23,9 @@
       OWUI_METHOD: GET
       OWUI_PATH: /api/v1/tasks/config
   register: litellm__owui_task_get
+  # A GET through the admin API client: it only reads, so it runs under --check too and the
+  # gate below has a list to assert on.
+  check_mode: false
   changed_when: false
 
 - name: Read the model list the task model must come from
@@ -33,6 +36,9 @@
       OWUI_METHOD: GET
       OWUI_PATH: /api/models
   register: litellm__owui_task_models
+  # A GET through the admin API client: it only reads, so it runs under --check too and the
+  # gate below has a list to assert on.
+  check_mode: false
   changed_when: false
 
 - name: Parse both

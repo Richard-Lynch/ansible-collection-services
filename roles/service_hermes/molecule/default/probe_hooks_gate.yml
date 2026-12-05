@@ -1,0 +1,8 @@
+---
+# Probe: the role's own hooks gate, fed stubbed read-backs.
+- name: Probe the hooks gate
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Include the role's hooks gate
+      ansible.builtin.include_tasks: "{{ role_tasks }}/_hooks_gate.yml"

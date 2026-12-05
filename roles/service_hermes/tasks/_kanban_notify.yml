@@ -93,6 +93,7 @@
   ansible.builtin.command:
     argv: [systemctl, show, hermes-kanban-notify.service, --property=Result]
   register: hermes__kn_result
+  check_mode: false  # `systemctl show` only reads
   changed_when: false
 
 - name: Read the state file

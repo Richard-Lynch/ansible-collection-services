@@ -388,15 +388,19 @@
 # be read mid-run). app.env is rendered by this role, so its own changed status is ORed in — a
 # rotated provider key changes only that file, and without this the container would keep serving
 # the old credential until something else happened to change.
+- name: Decide whether the stack's config changed on this run
+  ansible.builtin.set_fact:
+    hermes__config_changed: >-
+      {{ (deployment_config_changed | default(false) | bool)
+         or (hermes__env_file.changed | default(false) | bool)
+         or (hermes__dotenv_key.changed | default(false) | bool)
+         or (hermes__policy_changed | default(false) | bool) }}
+
 - name: Restart the stack when its config changed
   community.docker.docker_compose_v2:
     project_src: "{{ hermes_config_dir }}"
     state: restarted
-  when: >-
-    (deployment_config_changed | default(false))
-    or (hermes__env_file.changed | default(false))
-    or (hermes__dotenv_key.changed | default(false))
-    or (hermes__policy_changed | default(false) | bool)
+  when: hermes__config_changed | bool
 
 # ---------------------------------------------------------------------------------------
 # Read-backs. A deploy that "succeeded" is not evidence the service works.
@@ -417,6 +421,7 @@
     url: "http://127.0.0.1:{{ hermes_settings_service_port }}/healthz"
     status_code: [200]
   register: hermes__settings_health
+  check_mode: false  # a GET only reads; the gate below needs it under --check too
   retries: 12
   delay: 5
   until: hermes__settings_health.status | default(0) == 200
@@ -481,6 +486,7 @@
     status_code: [200, 302, 401]
     follow_redirects: none
   register: hermes__dashboard
+  check_mode: false  # a GET only reads; the gate below needs it under --check too
   retries: 18
   delay: 5
   until: hermes__dashboard.status | default(0) in [200, 302, 401]
@@ -526,6 +532,7 @@
     status_code: [200, 302, 303, 307, 401]
     follow_redirects: none
   register: hermes__webapp
+  check_mode: false  # a GET only reads; the gate below needs it under --check too
   retries: 18
   delay: 5
   until: hermes__webapp.status | default(0) in [200, 302, 303, 307, 401]
@@ -561,6 +568,7 @@
     # failed_when false it would be dead. The assert after the classifier is what fails the run.
     return_content: true
   register: hermes__models
+  check_mode: false  # a GET only reads; the gate below needs it under --check too
   retries: 12
   delay: 5
   # Retry ONLY while there is no answer yet (-1: connection refused, the container still
@@ -577,33 +585,8 @@
   no_log: true
   when: hermes_api_server_enabled | bool
 
-- name: Classify the read-back (matches / drift / cannot-tell)
-  ansible.builtin.include_tasks: _models_readback.yml
-  when: hermes_api_server_enabled | bool
-
-- name: Report the /v1/models read-back (status, error class, verdict - no secrets)
-  ansible.builtin.debug:
-    msg: >-
-      /v1/models read-back: status={{ hermes__rb_status }} class={{ hermes__rb_class }}
-      models={{ hermes__rb_models }} verdict={{ hermes__rb_verdict }}
-  when: hermes_api_server_enabled | bool
-
-- name: HARD GATE — the daemon's own API must match the converge
-  # drift and cannot-tell both FAIL, with different advice: drift is a daemon that answered
-  # wrongly, cannot-tell is a read that proves nothing (never to be reported as healthy).
-  ansible.builtin.assert:
-    that:
-      - hermes__rb_verdict == 'matches'
-    fail_msg: >-
-      /v1/models read-back is {{ hermes__rb_verdict }} (status {{ hermes__rb_status }}, class
-      {{ hermes__rb_class }}, {{ hermes__rb_models }} models).
-      {{ 'DRIFT: the API answered but disagrees with what was rendered. 401/403 means the key it
-         enforces is not the one in app.env (see data/.env);
-         an empty list means no provider or default model resolved - check app.env and config.yaml.'
-         if hermes__rb_verdict == 'drift' else
-         'CANNOT TELL: no usable answer (no response, 5xx, or a body that is not a JSON object).
-         This is not a pass - check docker logs and the container health.' }}
-    quiet: true
+- name: Classify the /v1/models read-back and gate on it
+  ansible.builtin.include_tasks: _models_gate.yml
   when: hermes_api_server_enabled | bool
 
 # ---------------------------------------------------------------------------------------
