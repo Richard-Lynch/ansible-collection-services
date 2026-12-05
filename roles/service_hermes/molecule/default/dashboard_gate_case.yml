@@ -1,0 +1,23 @@
+---
+# One bad dashboard option: the gates must FAIL, and fail on the gate named for that option rather
+# than on something unrelated. The session-token gate is no_log, so its message is hidden; the
+# failed task's NAME is what identifies the gate in both cases.
+- name: "Refuse: {{ gate_case.why }}"
+  block:
+    - name: Run the dashboard gates with the bad value
+      ansible.builtin.include_role:
+        name: service_hermes
+        tasks_from: _dashboard_gates
+      vars:
+        hermes_dashboard_session_token: "{{ gate_case.token | default('') }}"
+        hermes_dashboard_trusted_proxies: "{{ gate_case.proxies | default([]) }}"
+    - name: The gates let a bad value through
+      ansible.builtin.fail:
+        msg: "dashboard gates ACCEPTED: {{ gate_case.why }}"
+  rescue:
+    - name: The refusal must come from the gate for that option
+      ansible.builtin.assert:
+        that:
+          - gate_case.gate in (ansible_failed_task.name | default(''))
+        fail_msg: "{{ gate_case.why }}: failed, but not on that gate: {{ ansible_failed_task.name | default('?') }}"
+        quiet: true

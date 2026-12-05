@@ -196,6 +196,15 @@ argument_specs:
         type: bool
         required: false
         default: true
+      hermes_start_timeout:
+        description:
+          - Seconds the read-backs wait for the dashboard, the Webapp and the API
+          - server to answer after a deploy or restart. The default covers a first
+          - boot that refreshes dependencies and checks the default plugins before
+          - any service starts (upstream bounds the plugin check at 300 seconds).
+        type: int
+        required: false
+        default: 600
       hermes_webapp_enabled:
         description:
           - Serve the Webapp from the gateway (config.yaml webapp.enabled), bound
@@ -280,6 +289,37 @@ argument_specs:
         required: false
         default: ''
         no_log: true
+      hermes_dashboard_session_token:
+        description:
+          - A durable deployment token for scripted clients, rendered as
+          - HERMES_DASHBOARD_SESSION_TOKEN into app.env (0600). Upstream's
+          - session-token provider accepts it as a bearer while
+          - dashboard.session_token_auth.enabled is true (upstream's default, which
+          - this role leaves alone). At least 32 characters. Empty renders no line
+          - and registers no provider. Revoking it means rotating it.
+        type: str
+        required: false
+        default: ''
+        no_log: true
+      hermes_dashboard_trusted_proxies:
+        description:
+          - 'dashboard.trusted_proxies: the IP addresses or bounded CIDR networks of'
+          - the reverse proxies whose X-Forwarded-Proto/-For the dashboard trusts.
+          - Loopback is always trusted upstream. Upstream ignores a wildcard or a /0
+          - with only a warning, so the role refuses one, and refuses any entry that
+          - is not an IP address or network. Empty trusts no proxy, upstream's default.
+        type: list
+        required: false
+        default: []
+        elements: str
+      hermes_dashboard_public_url:
+        description:
+          - 'dashboard.public_url: the https:// address a reverse proxy serves the'
+          - dashboard at, used for its cookies and sign-in behind that proxy. Empty
+          - is upstream's default.
+        type: str
+        required: false
+        default: ''
       hermes_observability_prometheus_url:
         description:
           - Prometheus base URL the agent queries (PROMETHEUS_URL in app.env).

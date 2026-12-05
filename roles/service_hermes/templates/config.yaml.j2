@@ -84,3 +84,13 @@ webapp:
   public_url: {{ hermes_webapp_public_url }}
 {% endif %}
 {% endif %}
+
+# ---- the dashboard behind a reverse proxy -------------------------------------------------
+# Both leaves are owned in BOTH states, at upstream's own defaults ([] and '') when unset, for the
+# same reason as webapp.enabled: the merge never removes a leaf it stops owning, so owning them
+# only when set would leave a stale proxy list or URL in the file after the option is cleared.
+# trusted_proxies: the proxies whose X-Forwarded-Proto/-For upstream believes (loopback always).
+# public_url: the outside address the dashboard's cookies and sign-in are built for.
+dashboard:
+  trusted_proxies: {{ hermes_dashboard_trusted_proxies | to_json }}
+  public_url: {{ hermes_dashboard_public_url | to_json }}

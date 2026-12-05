@@ -200,6 +200,35 @@
           full={{ cfg.full.webapp | default('MISSING') }}, minimal={{ cfg.minimal.webapp | default('MISSING') }}.
         quiet: true
 
+    - name: The dashboard proxy leaves are owned in every variant, at upstream's defaults when unset
+      # Owned in both states (like webapp.enabled), so clearing an option rewrites the leaf
+      # rather than leaving a stale proxy list or URL behind.
+      ansible.builtin.assert:
+        that:
+          - "cfg.full.dashboard == {'trusted_proxies': ['192.0.2.10', '198.51.100.0/24'], 'public_url': 'https://dashboard.example.com'}"
+          - "cfg.minimal.dashboard == {'trusted_proxies': [], 'public_url': ''}"
+          - "cfg.headless.dashboard == {'trusted_proxies': [], 'public_url': ''}"
+        fail_msg: >-
+          dashboard.trusted_proxies / dashboard.public_url rendered wrong. Got
+          full={{ cfg.full.dashboard | default('MISSING') }}, minimal={{ cfg.minimal.dashboard | default('MISSING') }},
+          headless={{ cfg.headless.dashboard | default('MISSING') }}.
+        quiet: true
+
+    - name: The session token is one app.env line where it is set, and nowhere else
+      ansible.builtin.assert:
+        that:
+          - envtext.full | regex_findall('(?m)^HERMES_DASHBOARD_SESSION_TOKEN=molecule-session-token-placeholder-0123456789$') | length == 1
+          - "'HERMES_DASHBOARD_SESSION_TOKEN' not in envtext.minimal"
+          - "'HERMES_DASHBOARD_SESSION_TOKEN' not in envtext.headless"
+          # never in the world-readable artifacts
+          - "'molecule-session-token-placeholder' not in (cfg.full | to_json)"
+          - "'molecule-session-token-placeholder' not in (compose.full | to_json)"
+        fail_msg: >-
+          HERMES_DASHBOARD_SESSION_TOKEN must render exactly once in full's app.env, be absent from
+          minimal/headless, and never reach config.yaml or the compose file.
+        quiet: true
+      no_log: true
+
     - name: The healthcheck exists only when there is a dashboard to probe
       # The healthcheck probes the dashboard's port. With the dashboard off there is nothing
       # listening, so a retained healthcheck would mark a correctly-running container unhealthy
@@ -713,6 +742,35 @@
           repo: nousresearch/hermes-agent:v0.1
           tag: v0.21.6
           digest: "sha256:55e192fba0cd4fde61142abbff5adeacff40efdb482ccd0ff877924bd274f909"
+
+    # ---- the dashboard gates refuse a short token and an unbounded or unparseable proxy --------
+    - name: Each bad dashboard option is refused by its gate
+      ansible.builtin.include_tasks: dashboard_gate_case.yml
+      loop_control: { loop_var: gate_case, label: "{{ gate_case.why }}" }
+      loop:
+        - why: a session token one character short
+          token: "{{ 'x' * 31 }}"
+          gate: session token
+        - why: a wildcard proxy
+          proxies: ["*"]
+          gate: trusted proxy
+        - why: an IPv4 /0
+          proxies: ["192.0.2.10", "0.0.0.0/0"]
+          gate: trusted proxy
+        - why: an IPv6 /0 written with a host part
+          proxies: ["2001:db8::/0"]
+          gate: trusted proxy
+        - why: a hostname, which upstream would drop with a warning
+          proxies: ["proxy.example.com"]
+          gate: trusted proxy
+
+    - name: Valid dashboard options pass the same gates (near-miss)
+      ansible.builtin.include_role:
+        name: service_hermes
+        tasks_from: _dashboard_gates
+      vars:
+        hermes_dashboard_session_token: "{{ 'x' * 32 }}"
+        hermes_dashboard_trusted_proxies: ["192.0.2.10", "198.51.100.0/24", "2001:db8::1", "2001:db8::/32"]
 
     - name: The valid pin passes the same gate (near-miss)
       ansible.builtin.include_role:

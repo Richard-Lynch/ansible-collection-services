@@ -273,6 +273,7 @@ roles/service_hermes/molecule/default/check_mode_cases.yml
 roles/service_hermes/molecule/default/cleanup.yml
 roles/service_hermes/molecule/default/concurrent_writer.py
 roles/service_hermes/molecule/default/converge.yml
+roles/service_hermes/molecule/default/dashboard_gate_case.yml
 roles/service_hermes/molecule/default/fixtures/estate_scripts/alertmanager_pull.py
 roles/service_hermes/molecule/default/fixtures/skills/alpha/SKILL.md
 roles/service_hermes/molecule/default/fixtures/skills/alpha/refs/notes.md
@@ -323,6 +324,7 @@ roles/service_hermes/tasks/_automations_leaves.yml
 roles/service_hermes/tasks/_automations_reconcile.yml
 roles/service_hermes/tasks/_config_merge.yml
 roles/service_hermes/tasks/_cron_gate.yml
+roles/service_hermes/tasks/_dashboard_gates.yml
 roles/service_hermes/tasks/_dashboard_theme.yml
 roles/service_hermes/tasks/_estate_skills.yml
 roles/service_hermes/tasks/_gh_cli.yml

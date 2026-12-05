@@ -35,7 +35,7 @@ Everything is declared in [`meta/argument_specs.yml`](meta/argument_specs.yml)
 (generated from `meta/argument_specs.py`; `defaults/main.yml` is generated too).
 Required: `hermes_network`, `hermes_image_tag` and `hermes_image_digest`. The
 credential-bearing options (`hermes_dashboard_password`,
-`hermes_dashboard_auth_secret`, `hermes_gateway_api_key`,
+`hermes_dashboard_auth_secret`, `hermes_dashboard_session_token`, `hermes_gateway_api_key`,
 `hermes_api_server_key`, the Slack, email, webhook, settings-service and
 observability tokens) are all `no_log`.
 
@@ -349,6 +349,31 @@ this role relies on:
   runs.
 - The role asserts the dashboard does **not** answer `200` to an unauthenticated
   request.
+
+### Behind a reverse proxy, and a token for scripted clients
+
+- `hermes_dashboard_trusted_proxies` renders `dashboard.trusted_proxies`: the
+  proxies whose `X-Forwarded-Proto`/`-For` the dashboard believes. Upstream drops
+  a wildcard, a `/0` or an unparseable entry with only a log warning, so the role
+  refuses each one before deploying.
+- `hermes_dashboard_public_url` renders `dashboard.public_url`, the outside
+  address the dashboard's cookies and sign-in are built for.
+- Both leaves are owned in every state, at upstream's defaults (`[]`, `''`) when
+  unset, so clearing an option rewrites the leaf instead of leaving a stale one.
+- `hermes_dashboard_session_token` renders `HERMES_DASHBOARD_SESSION_TOKEN` into
+  `app.env` (0600) when set. Upstream's session-token provider then accepts it as
+  a bearer on the dashboard and the Webapp listener, provided
+  `dashboard.session_token_auth.enabled` keeps its default, `true`; the role
+  leaves that key alone. The role refuses a token shorter than 32 characters.
+  Revoking the token means rotating it: upstream has no refresh and no
+  server-side revocation.
+
+### How long the read-backs wait
+
+A first boot of a newer image refreshes its dependency environment and runs a
+default-plugins check (bounded upstream at 300 s) in cont-init, before any
+supervised service starts. `hermes_start_timeout` (default 600 s) is how long
+the dashboard, Webapp, API server and webhook read-backs wait for their listener.
 
 ## Model connection: an OpenAI-compatible gateway
 

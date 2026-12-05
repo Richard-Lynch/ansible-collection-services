@@ -266,6 +266,21 @@ argument_specs = ArgumentSpecs(
                         "down unless this is true.",
                     ],
                 ),
+                # A first boot of a newer image runs a dependency refresh and a default-plugins
+                # check (upstream: --timeout 300) in cont-init, before ANY supervised service
+                # starts, so the listeners stay down for that long on a correct boot.
+                "hermes_start_timeout": OptionSpec(
+                    type="int",
+                    required=False,
+                    default=600,
+                    min_value=30,
+                    description=[
+                        "Seconds the read-backs wait for the dashboard, the Webapp and the API",
+                        "server to answer after a deploy or restart. The default covers a first",
+                        "boot that refreshes dependencies and checks the default plugins before",
+                        "any service starts (upstream bounds the plugin check at 300 seconds).",
+                    ],
+                ),
                 # ---- the Webapp (Hermes Desktop in a browser) ---------------------------
                 # Served by the GATEWAY on its own listener (gateway/webapp_listener.py; absent
                 # from v0.22.5 and earlier releases). config.yaml's `webapp:`
@@ -377,6 +392,48 @@ argument_specs = ArgumentSpecs(
                     description=[
                         "Session-signing secret, so dashboard logins survive a restart. Without",
                         "it every container restart invalidates every session.",
+                    ],
+                ),
+                # Upstream's session-token auth provider registers whenever this variable is in
+                # the container environment and accepts it as a bearer, on the dashboard and on
+                # the Webapp listener. It has no refresh and no server-side revocation:
+                # revoking it means rotating it.
+                "hermes_dashboard_session_token": OptionSpec(
+                    type="str",
+                    required=False,
+                    default="",
+                    no_log=True,
+                    description=[
+                        "A durable deployment token for scripted clients, rendered as",
+                        "HERMES_DASHBOARD_SESSION_TOKEN into app.env (0600). Upstream's",
+                        "session-token provider accepts it as a bearer while",
+                        "dashboard.session_token_auth.enabled is true (upstream's default, which",
+                        "this role leaves alone). At least 32 characters. Empty renders no line",
+                        "and registers no provider. Revoking it means rotating it.",
+                    ],
+                ),
+                "hermes_dashboard_trusted_proxies": OptionSpec(
+                    type="list",
+                    elements="str",
+                    required=False,
+                    default=[],
+                    element_constraints={"forbidden_values": ["*", "0.0.0.0/0", "::/0"]},
+                    description=[
+                        "dashboard.trusted_proxies: the IP addresses or bounded CIDR networks of",
+                        "the reverse proxies whose X-Forwarded-Proto/-For the dashboard trusts.",
+                        "Loopback is always trusted upstream. Upstream ignores a wildcard or a /0",
+                        "with only a warning, so the role refuses one, and refuses any entry that",
+                        "is not an IP address or network. Empty trusts no proxy, upstream's default.",
+                    ],
+                ),
+                "hermes_dashboard_public_url": OptionSpec(
+                    type="str",
+                    required=False,
+                    default="",
+                    description=[
+                        "dashboard.public_url: the https:// address a reverse proxy serves the",
+                        "dashboard at, used for its cookies and sign-in behind that proxy. Empty",
+                        "is upstream's default.",
                     ],
                 ),
                 # ---- observability read ----------------------------------------------------

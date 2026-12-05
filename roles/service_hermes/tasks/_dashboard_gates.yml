@@ -1,0 +1,31 @@
+---
+# The dashboard options a deploy can get wrong without upstream saying so at start-up. Its own
+# tasks file so the molecule scenario can run each refusal and near-miss with no docker daemon.
+#
+# Expects the role's options already resolved (main.yml does that before including this).
+
+- name: HARD GATE — the dashboard session token, when set, is at least 32 characters
+  # Upstream only WARNS below 32 and registers the provider anyway. This token is a bearer that
+  # signs in to the dashboard and the Webapp, with no refresh and no server-side revocation.
+  ansible.builtin.assert:
+    that:
+      - hermes_dashboard_session_token | length >= 32
+    fail_msg: >-
+      hermes_dashboard_session_token is set but shorter than 32 characters. It is a bearer for the
+      dashboard and the Webapp that cannot be revoked except by rotation; generate a longer one.
+    quiet: true
+  no_log: true
+  when: hermes_dashboard_session_token | default('') | length > 0
+
+- name: HARD GATE — every dashboard trusted proxy is a bounded IP address or network
+  # Upstream DROPS an entry it cannot parse, or a /0, with only a log warning, so a typo would
+  # quietly leave the proxy untrusted (the client address and scheme it forwards are then wrong).
+  ansible.builtin.assert:
+    that:
+      - (hermes_dashboard_trusted_proxies | ansible.utils.ipaddr | length) == (hermes_dashboard_trusted_proxies | length)
+      - hermes_dashboard_trusted_proxies | select('search', '/0+$') | list | length == 0
+    fail_msg: >-
+      hermes_dashboard_trusted_proxies must list IP addresses or bounded CIDR networks, never a
+      wildcard or a /0. Got {{ hermes_dashboard_trusted_proxies }}.
+    quiet: true
+  when: hermes_dashboard_trusted_proxies | length > 0

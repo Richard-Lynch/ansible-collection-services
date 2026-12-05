@@ -79,6 +79,11 @@
     hermes_webapp_enabled: false
     hermes_webapp_host_port: 9120
     hermes_webapp_public_url: ""
+    # The dashboard's proxy settings and deployment token are set in full only, so minimal/headless
+    # prove the defaults: no token line, and the two config leaves at upstream's [] and ''.
+    hermes_dashboard_session_token: ""
+    hermes_dashboard_trusted_proxies: []
+    hermes_dashboard_public_url: ""
     # The gh CLI mount (the PR completion contract): full renders it, minimal/headless prove it absent.
     hermes_gh_cli_version: ""
     hermes_gh_cli_arch: amd64
@@ -144,6 +149,11 @@
         hermes_preflight_textfile_dir: /var/lib/node_exporter/textfile
         hermes_webapp_enabled: true
         hermes_webapp_public_url: "https://agent.example.com"
+        hermes_dashboard_session_token: "molecule-session-token-placeholder-0123456789"
+        hermes_dashboard_trusted_proxies: ["192.0.2.10", "198.51.100.0/24"]
+        hermes_dashboard_public_url: "https://dashboard.example.com"
+      # app.env carries placeholder credentials; keep the rendered values out of the run output.
+      no_log: true
 
     # The health timer's unit, with multi-word hook commands as a deployment declares them (an
     # interpreter, -I -B, then the script). verify.yml parses its ExecStart through the probe's
