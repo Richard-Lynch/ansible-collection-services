@@ -1831,3 +1831,6 @@
       ansible.builtin.assert:
         that: ["hermes__audit_hook_leaves | length == 0"]
         quiet: true
+
+- name: Verify - the gates under --check
+  ansible.builtin.import_playbook: check_mode_cases.yml

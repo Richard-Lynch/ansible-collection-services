@@ -1,0 +1,33 @@
+---
+# The cron seed gate. Expects `hermes__cron_plan` (the plan made before the create/edit calls) and
+# `hermes__cron_after` (the plan against the store read back after them). It is a separate file
+# so molecule runs this exact gate under a real --check.
+#
+# Under --check the create/edit calls are skipped (docker_container_exec has no check mode), so
+# nothing would report the pending change. It is reported here as `changed`, and the gate defers:
+# the store cannot hold what --check did not write. A real run, and a --check run with nothing
+# to create or edit, always compare.
+- name: Decide whether the seed is pending under --check
+  ansible.builtin.set_fact:
+    hermes__cron_deferred: >-
+      {{ (ansible_check_mode | bool)
+         and ((hermes__cron_plan.create | length > 0) or (hermes__cron_plan.edit | length > 0)) }}
+
+- name: Report the seeded jobs --check would create or edit
+  ansible.builtin.debug:
+    msg: >-
+      --check: would create {{ hermes__cron_plan.create | map(attribute='name') | list }} and edit
+      {{ hermes__cron_plan.edit | map(attribute='name') | list }}; the seed gate is deferred to a
+      real run.
+  changed_when: true
+  when: hermes__cron_deferred | bool
+
+- name: HARD GATE - every seeded job exists with its declared fields
+  ansible.builtin.assert:
+    that:
+      - (hermes__cron_deferred | bool) or (hermes__cron_after.create | length == 0)
+      - (hermes__cron_deferred | bool) or (hermes__cron_after.edit | length == 0)
+    fail_msg: >-
+      After the converge the cron store still lacks {{ hermes__cron_after.create | map(attribute='name') | list }}
+      and still differs on {{ hermes__cron_after.edit | map(attribute='name') | list }}.
+    quiet: true

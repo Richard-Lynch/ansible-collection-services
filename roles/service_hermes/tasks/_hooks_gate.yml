@@ -1,0 +1,29 @@
+---
+# The registered-hooks gate. Expects `hermes__health_prom` (the slurped gauge file),
+# `hermes__hooks_prom` (this run's probe, skipped under --check) and `hermes_hooks_expected`.
+# It is a separate file so molecule runs this exact gate under a real --check.
+#
+# The probe run WRITES the textfile, so it is skipped under --check. The timer writes the same
+# file with the same expected hooks, so under --check the count is read from the gauge file
+# instead: still the daemon's own answer, as of the timer's last run.
+- name: Take the registered-hook count from this run's probe, or under --check from the gauge file
+  ansible.builtin.set_fact:
+    hermes__hooks_registered: >-
+      {{ ((hermes__health_prom.content | b64decode)
+          | regex_findall('(?m)^hermes_hooks_registered ([0-9]+)$')
+          | default(['-1'], true) | first | int)
+         if (ansible_check_mode | bool) else
+         (hermes__hooks_prom.stdout | default('') | regex_findall('hermes_hooks_registered=([0-9]+)')
+          | default(['-1'], true) | first | int) }}
+
+- name: HARD GATE — every expected hook is registered
+  ansible.builtin.assert:
+    that:
+      - (hermes__hooks_registered | int) == (hermes_hooks_expected | length)
+    fail_msg: >-
+      `hermes hooks list` in {{ hermes_container_name }} does not show all {{ hermes_hooks_expected | length }}
+      expected hook(s) allowed ({{ hermes__hooks_registered }} registered;
+      {{ hermes__hooks_prom.stdout | default('no output') }}). A hook that is
+      configured but not registered denies nothing. Check hooks_auto_accept and `docker logs
+      {{ hermes_container_name }}` for "not allowlisted".
+    quiet: true

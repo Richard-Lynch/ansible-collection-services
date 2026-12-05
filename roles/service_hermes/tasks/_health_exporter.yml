@@ -90,19 +90,12 @@
   when:
     - hermes_policy_hook_enabled | bool
     - hermes_hooks_expected | length > 0
+    # It writes the gauge file, so it does not run under --check (and a skipped command under
+    # `until:` reports FAILED there, not skipped).
+    - not (ansible_check_mode | bool)
 
-- name: HARD GATE — every expected hook is registered
-  ansible.builtin.assert:
-    that:
-      - >-
-        (hermes__hooks_prom.stdout | default('') | regex_findall('hermes_hooks_registered=([0-9]+)')
-         | default(['-1'], true) | first | int) == (hermes_hooks_expected | length)
-    fail_msg: >-
-      `hermes hooks list` in {{ hermes_container_name }} does not show all {{ hermes_hooks_expected | length }}
-      expected hook(s) allowed ({{ hermes__hooks_prom.stdout | default('no output') }}). A hook that is
-      configured but not registered denies nothing. Check hooks_auto_accept and `docker logs
-      {{ hermes_container_name }}` for "not allowlisted".
-    quiet: true
+- name: Gate on the registered hooks
+  ansible.builtin.include_tasks: _hooks_gate.yml
   when:
     - hermes_policy_hook_enabled | bool
     - hermes_hooks_expected | length > 0

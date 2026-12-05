@@ -9,6 +9,20 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.5.1] — 2026-12-05
+
+### Fixed
+
+- `service_hermes`: a `--check` run failed a HARD GATE on a host that matched its declared state. The read-only reads the gates assert on were skipped under `--check`: the settings service's `/healthz`, the dashboard and Webapp listeners, the API server's `/v1/models`, the webhook listener's `/health` and the kanban notifier's `systemctl show`. They now carry `check_mode: false`. Four other gates now behave as follows:
+  - The registered-hooks gate takes its count from the gauge file the health timer writes. The probe run that the gate reads on a real run writes that same file, so it is skipped under `--check`.
+  - The `/v1/models` gate defers a `drift` verdict when the run would change the stack's config. `cannot-tell` still fails.
+  - The cron seed gate defers a seed that `--check` would create or edit, and reports that seed as `changed`. `docker_container_exec` has no check mode, so nothing else reported the change.
+- `service_litellm`: the Open WebUI connection and task-model reads are GET calls through the admin API client, and now run under `--check`.
+
+### Changed
+
+- `service_hermes`: the `/v1/models`, registered-hooks and cron seed gates moved to internal tasks files (`_models_gate.yml`, `_hooks_gate.yml`, `_cron_gate.yml`). The molecule scenario runs each one in a nested `ansible-playbook --check`, with cases that must fail and near-misses that must pass.
+
 ## [2.5.0] — 2026-12-03
 
 ### Added

@@ -1,0 +1,36 @@
+---
+# The /v1/models gate: classify the read-back (_models_readback.yml), report it, and assert it.
+# Expects `hermes__models` (the GET's result) and `hermes__config_changed` (whether this run
+# changed the stack's config). A separate file so molecule runs this exact gate under a real
+# --check, not a copy of it.
+- name: Classify the read-back (matches / drift / cannot-tell)
+  ansible.builtin.include_tasks: _models_readback.yml
+
+- name: Report the /v1/models read-back (status, error class, verdict - no secrets)
+  ansible.builtin.debug:
+    msg: >-
+      /v1/models read-back: status={{ hermes__rb_status }} class={{ hermes__rb_class }}
+      models={{ hermes__rb_models }} verdict={{ hermes__rb_verdict }}
+
+- name: HARD GATE — the daemon's own API must match the converge
+  # drift and cannot-tell both FAIL, with different advice: drift is a daemon that answered
+  # wrongly, cannot-tell is a read that proves nothing (never to be reported as healthy).
+  # Under --check a config change is not applied, so the running server still enforces the OLD
+  # config: a `drift` verdict then is the pending change itself (the config task's `changed`
+  # reports it), and the gate defers it to a real run. `cannot-tell` fails on every run.
+  ansible.builtin.assert:
+    that:
+      - >-
+        hermes__rb_verdict == 'matches'
+        or ((ansible_check_mode | bool) and (hermes__config_changed | bool)
+            and hermes__rb_verdict == 'drift')
+    fail_msg: >-
+      /v1/models read-back is {{ hermes__rb_verdict }} (status {{ hermes__rb_status }}, class
+      {{ hermes__rb_class }}, {{ hermes__rb_models }} models).
+      {{ 'DRIFT: the API answered but disagrees with what was rendered. 401/403 means the key it
+         enforces is not the one in app.env (see data/.env);
+         an empty list means no provider or default model resolved - check app.env and config.yaml.'
+         if hermes__rb_verdict == 'drift' else
+         'CANNOT TELL: no usable answer (no response, 5xx, or a body that is not a JSON object).
+         This is not a pass - check docker logs and the container health.' }}
+    quiet: true

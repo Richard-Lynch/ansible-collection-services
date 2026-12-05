@@ -11,6 +11,7 @@
     return_content: true
     timeout: 5
   register: hermes__webhook_health
+  check_mode: false  # a GET only reads; the gate below needs it under --check too
   until: (hermes__webhook_health.status | default(-1)) == 200
   retries: 12
   delay: 5
@@ -155,15 +156,8 @@
           {{ (hermes__jobs_after.content | b64decode | from_json) | richard_lynch.services.hermes_cron_seed_plan(hermes_cron_seed)
              if hermes__jobs_after is not skipped else hermes__cron_plan }}
 
-    - name: HARD GATE - every seeded job exists with its declared fields
-      ansible.builtin.assert:
-        that:
-          - hermes__cron_after.create | length == 0
-          - hermes__cron_after.edit | length == 0
-        fail_msg: >-
-          After the converge the cron store still lacks {{ hermes__cron_after.create | map(attribute='name') | list }}
-          and still differs on {{ hermes__cron_after.edit | map(attribute='name') | list }}.
-        quiet: true
+    - name: Gate on the seeded jobs
+      ansible.builtin.include_tasks: _cron_gate.yml
 
     - name: Report the seed (a paused job stays paused until the operator enables it)
       ansible.builtin.debug:
