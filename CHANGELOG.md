@@ -9,6 +9,22 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.7.0] — 2026-12-05
+
+### Added
+
+- `service_litellm`: an alias in `litellm_model_aliases` may carry the metadata keys `used_by` (a list of strings), `rationale` and `upgrade_policy` (non-empty strings). The role checks their types and leaves them out of `config.yaml`, whose `model_list` entries LiteLLM validates strictly.
+- `service_litellm`: `litellm_use_x_forwarded_for` (default `false`) renders `general_settings.use_x_forwarded_for`, so address-based checks see the client behind a reverse proxy.
+
+### Changed
+
+- `service_litellm`: an alias key that is neither rendered (`name`, `model`, `fallback`, `model_info`, `extra_headers`) nor metadata now fails the run. It was silently ignored, so a misspelt option looked applied.
+- `service_litellm`: `config.yaml` always carries `general_settings.use_x_forwarded_for` (`false` unless set), so the file changes on the first converge with this version and the stack restarts once.
+
+### Deprecated
+
+- `service_litellm`: `litellm_mcp_context7_enabled` and `litellm_mcp_context7_url`. MCP servers belong in the gateway's database (admin API or the `BerriAI/litellm` OpenTofu provider), where a credential can be write-only and a server can be granted through an access group. The flag still renders the Context7 server for this release and prints a deprecation notice on every run that sets it; both options are removed in 3.0.0.
+
 ## [2.6.0] — 2026-12-05
 
 ### Added

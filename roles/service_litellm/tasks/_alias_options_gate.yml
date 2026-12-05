@@ -29,3 +29,28 @@
     quiet: true
   loop: "{{ litellm_model_aliases }}"
   loop_control: {label: "{{ item.name | default('(unnamed)') }}"}
+
+# The alias keys the role knows. Rendered keys reach config.yaml; metadata keys (who uses the
+# alias, why it points where it does, when to move it) are for the people who maintain the list
+# and are left out of the render, because LiteLLM validates a model_list entry strictly. Any
+# other key is a misspelling or an option this version does not have; ignoring it would let a
+# caller believe it took effect, so it is refused here.
+- name: HARD GATE — an alias carries only known keys, and its metadata is well typed
+  vars:
+    _rendered_keys: [name, model, fallback, model_info, extra_headers]
+    _metadata_keys: [used_by, rationale, upgrade_policy]
+    _unknown: "{{ item.keys() | list | difference(_rendered_keys + _metadata_keys) }}"
+  ansible.builtin.assert:
+    that:
+      - _unknown | length == 0
+      - item.rationale is not defined or (item.rationale is string and item.rationale | length > 0)
+      - item.upgrade_policy is not defined or (item.upgrade_policy is string and item.upgrade_policy | length > 0)
+      - item.used_by is not defined or (item.used_by is sequence and item.used_by is not string and item.used_by is not mapping)
+      - item.used_by is not defined or item.used_by is string or item.used_by | reject('string') | list | length == 0
+    fail_msg: >-
+      alias {{ item.name | default('(unnamed)') }}: unknown keys {{ _unknown }} (known: rendered
+      {{ _rendered_keys }}, metadata {{ _metadata_keys }}), or rationale/upgrade_policy is not a
+      non-empty string, or used_by is not a list of strings.
+    quiet: true
+  loop: "{{ litellm_model_aliases }}"
+  loop_control: {label: "{{ item.name | default('(unnamed)') }}"}

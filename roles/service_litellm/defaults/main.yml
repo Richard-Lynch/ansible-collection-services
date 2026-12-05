@@ -59,19 +59,13 @@ litellm_brave_search_api_key: ""
 # The name the tool is addressed by (/v1/search/<name>). Generic, so right for any caller.
 litellm_brave_search_tool_name: "brave-search"
 
-# ---- MCP gateway ------------------------------------------------------------------------
-# OFF by default, unlike the provider keys: an MCP server is reachable TOOL EXECUTION, not just a
-# model that answers text, so it is opt-in from inventory rather than something a deploy acquires
-# by default.
-#
-# Context7 is HTTP-transport and needs NO credential, which is what makes it wireable here at all:
-# a `stdio` server would run INSIDE the litellm container, which ships no node/npx, and would need
-# a derived image. The endpoint answers MCP `initialize` and lists the tools `resolve-library-id`
-# and `query-docs`.
-#
-# Brave is deliberately NOT here. Brave publishes no HOSTED MCP endpoint -- its own server
-# defaults to stdio and its HTTP transport is one you run yourself (npx/Docker) -- so there is no
-# URL to point this at. Brave's WEB SEARCH above is a different, working mechanism.
+# ---- MCP gateway (DEPRECATED shim, removed in 3.0.0) -------------------------------------
+# MCP servers are registered in the gateway's DATABASE (admin API, or the BerriAI/litellm OpenTofu
+# provider), not in config.yaml: a database server can carry write-only credentials and per-key
+# access groups, which the config file cannot. This flag keeps the one server the role used to
+# render (hosted Context7, HTTP, no credential) for one release, so a caller can move it first.
+# The role warns on every run that sets it. Never define the same server in both places: the
+# gateway would register it twice.
 litellm_mcp_context7_enabled: false
 litellm_mcp_context7_url: "https://mcp.context7.com/mcp"
 
@@ -125,6 +119,11 @@ litellm_store_model_in_db: true
 # account is created from an invitation link). Set false only to recover from losing that
 # account.
 litellm_disable_env_credential_login: true
+
+# Trust X-Forwarded-For for the client address. Off: a caller that can reach the port directly
+# could otherwise claim any address. Turn it on only when every caller arrives through a proxy
+# that sets the header.
+litellm_use_x_forwarded_for: false
 
 litellm_open_webui_container_name: open-webui
 litellm_open_webui_enable_signup: false

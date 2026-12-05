@@ -116,6 +116,21 @@ boolean (LiteLLM ignores the string `"true"`, so a quoted flag turns box
 questions off silently) and an `extra_headers` value that is not a string (an
 unquoted `true` in YAML is a boolean, and a header value is text).
 
+An alias may also carry **metadata** for the people who maintain the list, so
+one manifest can say who uses an alias, why it points where it does and when to
+move it:
+
+| key              | type            | meaning                                         |
+| ---------------- | --------------- | ----------------------------------------------- |
+| `used_by`        | list of strings | the consumers that ask for this name            |
+| `rationale`      | string          | why this alias points at this model             |
+| `upgrade_policy` | string          | when and how to re-point it, and what to prove  |
+
+The role checks their types and leaves them out of `config.yaml`: LiteLLM
+validates each `model_list` entry strictly and has no field for them. Any key
+that is neither rendered nor metadata is **refused**, so a misspelt option (say
+`fallbak`) fails the run instead of being silently ignored.
+
 ### TypeSafe (Jev) decision models
 
 `litellm_typesafe_api_key` renders a `typesafe/*` deployment and lets an alias
@@ -233,31 +248,35 @@ A key scoped for synthesis only (without `user_subscription_read`) answers
 `GET /v1/user/subscription` with **401 `missing_permissions`** while synthesis
 works — do not read that 401 as a dead key; assert on returned audio instead.
 
-### The MCP gateway: one server, and why only one
+### MCP servers live in the gateway's database, not here
 
-`litellm_mcp_context7_enabled` registers the hosted **Context7** documentation
-server. The block is a **dict keyed by server name** —
-`load_servers_from_config` iterates `.items()`, so a list does not merely look
-different, it fails to load — with fields from `MCPServer` in
-`litellm/types/mcp_server/mcp_server_manager.py` (`transport` ∈ sse/http/stdio,
-`auth_type` ∈ none/api_key/bearer_token/…).
+Since 2.6.0 the role renders **no** MCP servers. Register them in the gateway's
+database instead, through its admin API (`/v1/mcp/server`) or the
+`BerriAI/litellm` OpenTofu provider (`litellm_mcp_server`). A database server
+can carry its upstream credential write-only (never in `config.yaml`, never in
+OpenTofu state) and can be granted to virtual keys through an access group;
+neither is possible from the config file.
 
-Context7 is `transport: http` + `auth_type: none`: hosted, no credential, so no
-secret plumbing and no image change. It answers MCP `initialize` and lists
-`resolve-library-id` and `query-docs`. Probe any new server the same way first:
-**an entry pointing at a dead URL registers fine and simply exposes no tools**,
-which is indistinguishable from an unconfigured gateway.
+`litellm_mcp_context7_enabled` is a **one-release shim**, removed in 3.0.0.
+When true the role still renders the hosted Context7 server (`transport: http`,
+`auth_type: none`) into `config.yaml`, prints a deprecation notice on every run,
+and reads `/v1/mcp/server` back as before. Move the server to the database,
+then drop the flag. Do not define a server in both places: the gateway would
+register it twice.
 
-| Not registered                                                   | Why not                                                                                                                                                                                                                           |
-| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Brave**                                                        | **No hosted MCP endpoint exists.** Brave's own server defaults to `stdio`, and its HTTP transport is one you run yourself — there is no URL to point `mcp_servers` at. Brave _web search_ above is a separate, working mechanism. |
-| servers with real blast radius (source control, home automation) | Tool execution against repositories or a house should wait for per-virtual-key scoping (`x-mcp-servers`) rather than sit behind the master key, which every client necessarily holds.                                             |
-| anything `stdio`                                                 | A `stdio` server is executed **inside** the litellm container, which ships no `node`/`npx`. That needs a derived image.                                                                                                           |
+Whichever way a server is registered, **an entry pointing at a dead URL
+registers fine and simply exposes no tools**, so registration is not proof a
+tool can be invoked; that needs an MCP session against the upstream.
 
-**What the deploy proves, and what it does not.** The role reads
-`/v1/mcp/server` back and hard-fails if `context7` is not registered — but that
-is **registration only**. It does not prove a tool can be _invoked_; that needs
-an MCP session against the upstream.
+### Client addresses behind a reverse proxy
+
+`litellm_use_x_forwarded_for` (default false) renders
+`general_settings.use_x_forwarded_for`, so the proxy takes the client address
+from `X-Forwarded-For` instead of the TCP peer. Address-based checks (IP
+allow-lists, the MCP gateway's internal-caller check) then see the real client.
+Turn it on only when every caller reaches the port through a proxy that sets
+the header: a caller that can reach the port directly could otherwise claim any
+address.
 
 ### Other capabilities
 

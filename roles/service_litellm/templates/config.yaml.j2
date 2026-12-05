@@ -99,7 +99,11 @@ model_list:
   # that provider has a key before rendering, since an entry with no key loads and then fails
   # only at request time. An alias's optional model_info and extra_headers are rendered as
   # given (JSON is YAML), so a boolean stays a boolean; the role asserts their types first.
-{% for _a in litellm_model_aliases %}
+{# An alias may carry metadata for the people who maintain it (used_by, rationale,
+   upgrade_policy). LiteLLM validates a model_list entry strictly and has no field for them, so
+   only the rendered keys are kept here; the role refuses any key that is neither. #}
+{% for _raw in litellm_model_aliases %}
+{% set _a = _raw | dict2items | selectattr('key', 'in', ['name', 'model', 'fallback', 'model_info', 'extra_headers']) | items2dict %}
 {% set _prov = _a.model.split('/')[0] %}
   - model_name: "{{ _a.name }}"
     litellm_params:
@@ -144,8 +148,11 @@ search_tools:
       search_provider: brave
       api_key: os.environ/BRAVE_API_KEY
 {% endif %}
-{% if litellm_mcp_context7_enabled | bool %}
-# ---- MCP gateway ---------------------------------------------------------------------
+{% if litellm_mcp_context7_enabled | default(false) | bool %}
+# ---- MCP gateway (DEPRECATED shim, removed in 3.0.0) --------------------------------------
+# MCP servers belong in the gateway's database (admin API or the OpenTofu provider). This block
+# is rendered only while a caller still sets litellm_mcp_context7_enabled.
+#
 # A DICT KEYED BY SERVER NAME, not a list — `load_servers_from_config` iterates
 # `mcp_servers_config.items()` (v1.104.2), so a list here is not merely stylistically different,
 # it fails to load. Fields are from MCPServer in litellm/types/mcp_server/mcp_server_manager.py;
@@ -194,6 +201,9 @@ general_settings:
    invitation link (LiteLLM refuses a password on /user/new); flipping this to false is the
    escape hatch if you ever lose the account. #}
   disable_env_credential_login: {{ litellm_disable_env_credential_login | bool | lower }}
+  # Client address from X-Forwarded-For (true) or the TCP peer (false). Only safe on when every
+  # caller arrives through a proxy that sets the header.
+  use_x_forwarded_for: {{ litellm_use_x_forwarded_for | default(false) | bool | lower }}
 
 router_settings:
   num_retries: {{ litellm_num_retries | int }}

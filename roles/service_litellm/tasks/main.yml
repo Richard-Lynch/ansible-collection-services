@@ -99,7 +99,7 @@
     quiet: true
   when: litellm_model_aliases | default([]) | length > 0
 
-- name: HARD GATE — an alias's optional model_info and extra_headers must be well typed
+- name: HARD GATE — an alias's optional keys and metadata must be well typed and known
   ansible.builtin.include_tasks: _alias_options_gate.yml
   when: litellm_model_aliases | default([]) | length > 0
 
@@ -116,6 +116,17 @@
   loop: "{{ litellm_model_aliases | selectattr('fallback', 'defined') | list }}"
   loop_control: {label: "{{ item.name }}"}
   when: litellm_model_aliases | default([]) | length > 0
+
+# One-release shim (2.6.0): MCP servers moved out of config.yaml into the gateway's database.
+# Said on every run that still sets the flag, so the move is not forgotten before 3.0.0.
+- name: DEPRECATED — litellm_mcp_context7_enabled is removed in 3.0.0
+  ansible.builtin.debug:
+    msg: >-
+      DEPRECATED: litellm_mcp_context7_enabled renders the Context7 MCP server into config.yaml
+      and is removed in richard_lynch.services 3.0.0. Register MCP servers in the gateway's
+      database (admin API or the BerriAI/litellm OpenTofu provider), then drop the flag. Do not
+      define the same server in both places.
+  when: litellm_mcp_context7_enabled | default(false) | bool
 
 - name: HARD GATE — enabling the Ollama upstream requires its api_base
   ansible.builtin.assert:
