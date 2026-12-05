@@ -237,7 +237,22 @@
         that:
           - _gate.box == 'refused'
           - _gate.header == 'refused'
+          - _gate.unknown == 'refused'
+          - _gate.meta == 'refused'
         fail_msg: "Alias gate cases: {{ _gate }}"
+
+    - name: "Alias metadata is accepted and left out of config.yaml"
+      vars:
+        _cheap: "{{ (full_config | from_yaml).model_list | selectattr('model_name', 'equalto', 'gw-cheap') | first }}"
+      ansible.builtin.assert:
+        that:
+          - _cheap.litellm_params.model == 'anthropic/example-model-small'
+          - _cheap.keys() | list | sort == ['litellm_params', 'model_name']
+          - _cheap.litellm_params.keys() | list | sort == ['api_key', 'model']
+          - "'rationale' not in full_config"
+          - "'upgrade_policy' not in full_config"
+          - "'used_by' not in full_config"
+        fail_msg: "gw-cheap carried metadata into config.yaml: {{ _cheap }}"
 
     - name: "With no aliases declared, MINIMAL renders no alias entry and no fallbacks key"
       ansible.builtin.assert:
@@ -398,6 +413,9 @@
           # silently reverted by the next converge, because nothing rendered it and nothing
           # checked for it.
           - (full_config | from_yaml).general_settings.disable_env_credential_login | bool
+          # use_x_forwarded_for is a real boolean, true where set and false by default.
+          - (full_config | from_yaml).general_settings.use_x_forwarded_for is sameas true
+          - (min_config | from_yaml).general_settings.use_x_forwarded_for is sameas false
           - (full_config | from_yaml).router_settings.num_retries | int == 2
           - (full_config | from_yaml).litellm_settings.drop_params | bool
           - not ((full_config | from_yaml).litellm_settings.telemetry | bool)

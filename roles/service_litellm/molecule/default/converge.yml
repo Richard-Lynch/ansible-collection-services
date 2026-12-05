@@ -100,13 +100,19 @@
         litellm_brave_search_tool_name: "brave-search"
         litellm_mcp_context7_enabled: true
         litellm_mcp_context7_url: "https://mcp.context7.com/mcp"
+        litellm_use_x_forwarded_for: true
         litellm_ollama_enabled: true
         litellm_ollama_api_base: "http://ollama.example.com:11434"
         litellm_ollama_models: ["llama3.1:8b", "qwen2.5:14b"]
         litellm_model_aliases:
           - { name: gw-default, model: anthropic/example-model-large, fallback: gw-fallback }
           - { name: gw-fallback, model: openai/example-model-fallback }
-          - { name: gw-cheap, model: anthropic/example-model-small }
+          # Metadata keys: accepted by the gate, left out of config.yaml.
+          - name: gw-cheap
+            model: anthropic/example-model-small
+            used_by: [example-agent cron]
+            rationale: cheapest model that handles summarising
+            upgrade_policy: newest small model at the same or lower price
           - "{{ gw_decide_alias }}"
         # Branding ON: the FULL variant is "every optional thing configured".
         litellm_ui_logo_path: "https://example.com/example-logo.png"
@@ -276,8 +282,64 @@
                          | list | length > 0)
                  else 'other failure: ' ~ ansible_failed_task.name }}
 
+    - name: Alias gate — an alias carrying all three metadata keys passes
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../../tasks/_alias_options_gate.yml"
+      vars:
+        litellm_model_aliases:
+          - name: gw-meta
+            model: anthropic/example-model-small
+            used_by: [example-agent, example-ui]
+            rationale: cheap and adequate
+            upgrade_policy: newest small model
+
+    - name: Alias gate — an unknown key (a misspelt option) is refused
+      block:
+        - name: Run the gate on a misspelt fallback key
+          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../tasks/_alias_options_gate.yml"
+          vars:
+            litellm_model_aliases:
+              - {name: bad-key, model: anthropic/example-model-small, fallbak: gw-default}
+        - name: Record that the gate let it through
+          ansible.builtin.set_fact: {_gate_unknown: accepted}
+      rescue:
+        - name: Record that the gate refused it
+          # Only the metadata gate's own fail_msg from an assertion that EVALUATED false counts.
+          ansible.builtin.set_fact:
+            _gate_unknown: >-
+              {{ 'refused'
+                 if ansible_failed_task.name is search('only known keys')
+                    and (ansible_failed_result.results | default([])
+                         | selectattr('evaluated_to', 'defined')
+                         | selectattr('evaluated_to', 'equalto', false)
+                         | map(attribute='msg') | select('search', 'fallbak')
+                         | list | length > 0)
+                 else 'other failure: ' ~ ansible_failed_task.name }}
+
+    - name: Alias gate — a rationale that is not a string is refused
+      block:
+        - name: Run the gate on a list rationale
+          ansible.builtin.include_tasks: "{{ playbook_dir }}/../../tasks/_alias_options_gate.yml"
+          vars:
+            litellm_model_aliases:
+              - {name: bad-meta, model: anthropic/example-model-small, rationale: [cheap]}
+        - name: Record that the gate let it through
+          ansible.builtin.set_fact: {_gate_meta: accepted}
+      rescue:
+        - name: Record that the gate refused it
+          ansible.builtin.set_fact:
+            _gate_meta: >-
+              {{ 'refused'
+                 if ansible_failed_task.name is search('only known keys')
+                    and (ansible_failed_result.results | default([])
+                         | selectattr('evaluated_to', 'defined')
+                         | selectattr('evaluated_to', 'equalto', false)
+                         | list | length > 0)
+                 else 'other failure: ' ~ ansible_failed_task.name }}
+
     - name: Record the alias gate cases
       ansible.builtin.copy:
         dest: "{{ render_root }}/alias_gate.json"
-        content: "{{ {'box': _gate_box, 'header': _gate_header} | to_json }}"
+        content: >-
+          {{ {'box': _gate_box, 'header': _gate_header, 'unknown': _gate_unknown,
+              'meta': _gate_meta} | to_json }}
         mode: "0644"
