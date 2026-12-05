@@ -43,6 +43,14 @@
     quiet: true
   when: hermes_dashboard_theme_name is defined
 
+- name: "GUARD (generated) — hermes_dashboard_trusted_proxies must be no element in ['*', '0.0.0.0/0', '::/0']"
+  ansible.builtin.assert:
+    that:
+      - "hermes_dashboard_trusted_proxies | default([]) | flatten | select('in', ['*', '0.0.0.0/0', '::/0']) | list | length == 0"
+    fail_msg: "hermes_dashboard_trusted_proxies violates a constraint declared in meta/argument_specs.py: must be no element in ['*', '0.0.0.0/0', '::/0']. Got: {{ hermes_dashboard_trusted_proxies | default('(unset)') }}"
+    quiet: true
+  when: hermes_dashboard_trusted_proxies is defined
+
 - name: "GUARD (generated) — hermes_policy_hook_timeout must be >= 1; <= 60"
   ansible.builtin.assert:
     that:
@@ -68,6 +76,14 @@
     fail_msg: "hermes_settings_service_port violates a constraint declared in meta/argument_specs.py: must be >= 1024; <= 65535. Got: {{ hermes_settings_service_port | default('(unset)') }}"
     quiet: true
   when: hermes_settings_service_port is defined
+
+- name: "GUARD (generated) — hermes_start_timeout must be >= 30"
+  ansible.builtin.assert:
+    that:
+      - "hermes_start_timeout | int >= 30"
+    fail_msg: "hermes_start_timeout violates a constraint declared in meta/argument_specs.py: must be >= 30. Got: {{ hermes_start_timeout | default('(unset)') }}"
+    quiet: true
+  when: hermes_start_timeout is defined
 
 - name: "GUARD (generated) — hermes_webapp_host_port must be >= 1; <= 65535"
   ansible.builtin.assert:

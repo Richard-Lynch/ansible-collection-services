@@ -84,6 +84,9 @@
   no_log: true
   when: hermes_api_server_enabled | bool
 
+- name: HARD GATE — the dashboard session token and trusted proxies are well-formed
+  ansible.builtin.include_tasks: _dashboard_gates.yml
+
 - name: HARD GATE — the model gateway must be configured
   # Hermes starts happily with no usable provider and fails only when a message arrives, which
   # presents as a broken integration rather than a missing configuration.
@@ -487,7 +490,8 @@
     follow_redirects: none
   register: hermes__dashboard
   check_mode: false  # a GET only reads; the gate below needs it under --check too
-  retries: 18
+  # hermes_start_timeout: a first boot can hold every listener down for minutes (see the argspec).
+  retries: "{{ (hermes_start_timeout | int) // 5 }}"
   delay: 5
   until: hermes__dashboard.status | default(0) in [200, 302, 401]
   changed_when: false
@@ -533,7 +537,8 @@
     follow_redirects: none
   register: hermes__webapp
   check_mode: false  # a GET only reads; the gate below needs it under --check too
-  retries: 18
+  # hermes_start_timeout: a first boot can hold every listener down for minutes (see the argspec).
+  retries: "{{ (hermes_start_timeout | int) // 5 }}"
   delay: 5
   until: hermes__webapp.status | default(0) in [200, 302, 303, 307, 401]
   changed_when: false
@@ -569,7 +574,8 @@
     return_content: true
   register: hermes__models
   check_mode: false  # a GET only reads; the gate below needs it under --check too
-  retries: 12
+  # hermes_start_timeout: a first boot can hold every listener down for minutes (see the argspec).
+  retries: "{{ (hermes_start_timeout | int) // 5 }}"
   delay: 5
   # Retry ONLY while there is no answer yet (-1: connection refused, the container still
   # starting) or the server is erroring (5xx). A 401/404 IS the daemon's answer: it is

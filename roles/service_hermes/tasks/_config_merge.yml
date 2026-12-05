@@ -215,7 +215,8 @@
 # the dashboard UI later writes wins for good. dashboard.theme is the one -- the role's theme
 # as a first-boot default that the user's picker replaces (tier A). Because a seed is not in
 # hermes__owned_all it is absent from owned-keys.json, so neither the policy hook nor the settings
-# service refuses a write to it. Every other dashboard.* key is unowned and passes through.
+# service refuses a write to it. dashboard.trusted_proxies and dashboard.public_url are OWNED
+# wiring (config.yaml.j2); every other dashboard.* key is unowned and passes through.
 - name: Derive the seeds (written only when absent)
   ansible.builtin.set_fact:
     hermes__seeds: >-

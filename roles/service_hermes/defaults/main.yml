@@ -98,6 +98,12 @@ hermes_default_model__default: ''
 # down unless this is true.
 hermes_dashboard_enabled__default: true
 
+# Seconds the read-backs wait for the dashboard, the Webapp and the API
+# server to answer after a deploy or restart. The default covers a first
+# boot that refreshes dependencies and checks the default plugins before
+# any service starts (upstream bounds the plugin check at 300 seconds).
+hermes_start_timeout__default: 600
+
 # Serve the Webapp from the gateway (config.yaml webapp.enabled), bound
 # 0.0.0.0 and published on hermes_webapp_host_port. Requires the dashboard's
 # basic auth (hermes_dashboard_enabled + a password): upstream refuses a
@@ -149,6 +155,26 @@ hermes_dashboard_password__default: ''
 # Session-signing secret, so dashboard logins survive a restart. Without
 # it every container restart invalidates every session.
 hermes_dashboard_auth_secret__default: ''
+
+# A durable deployment token for scripted clients, rendered as
+# HERMES_DASHBOARD_SESSION_TOKEN into app.env (0600). Upstream's
+# session-token provider accepts it as a bearer while
+# dashboard.session_token_auth.enabled is true (upstream's default, which
+# this role leaves alone). At least 32 characters. Empty renders no line
+# and registers no provider. Revoking it means rotating it.
+hermes_dashboard_session_token__default: ''
+
+# dashboard.trusted_proxies: the IP addresses or bounded CIDR networks of
+# the reverse proxies whose X-Forwarded-Proto/-For the dashboard trusts.
+# Loopback is always trusted upstream. Upstream ignores a wildcard or a /0
+# with only a warning, so the role refuses one, and refuses any entry that
+# is not an IP address or network. Empty trusts no proxy, upstream's default.
+hermes_dashboard_trusted_proxies__default: []
+
+# dashboard.public_url: the https:// address a reverse proxy serves the
+# dashboard at, used for its cookies and sign-in behind that proxy. Empty
+# is upstream's default.
+hermes_dashboard_public_url__default: ''
 
 # Prometheus base URL the agent queries (PROMETHEUS_URL in app.env).
 # Blank = not rendered. Read-only by construction: Prometheus has no

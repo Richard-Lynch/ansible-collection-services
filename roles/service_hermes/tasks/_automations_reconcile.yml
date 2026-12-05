@@ -13,7 +13,8 @@
   register: hermes__webhook_health
   check_mode: false  # a GET only reads; the gate below needs it under --check too
   until: (hermes__webhook_health.status | default(-1)) == 200
-  retries: 12
+  # hermes_start_timeout: with the dashboard and API server off, this is the first listener wait.
+  retries: "{{ (hermes_start_timeout | int) // 5 }}"
   delay: 5
   failed_when: false
   changed_when: false

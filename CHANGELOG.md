@@ -9,6 +9,20 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.6.0] — 2026-12-05
+
+### Added
+
+- `service_hermes`: `hermes_dashboard_trusted_proxies` (list, default `[]`) renders `dashboard.trusted_proxies`, the reverse proxies whose `X-Forwarded-Proto`/`-For` the dashboard trusts. The role refuses a wildcard, a `/0` or an entry that is not an IP address or network, because upstream drops each with only a log warning.
+- `service_hermes`: `hermes_dashboard_public_url` (default `''`) renders `dashboard.public_url`, the outside address the dashboard's cookies and sign-in are built for.
+- `service_hermes`: `hermes_dashboard_session_token` (`no_log`, default `''`) renders `HERMES_DASHBOARD_SESSION_TOKEN` into the `0600` `app.env` when set. Upstream's session-token provider accepts it as a bearer on the dashboard and the Webapp listener. The role refuses a value shorter than 32 characters, and leaves `dashboard.session_token_auth` at upstream's default.
+- `service_hermes`: `hermes_start_timeout` (seconds, default `600`): how long the dashboard, Webapp, API server and webhook read-backs wait for their listener. A first boot of a newer image runs a dependency refresh and a default-plugins check (`--timeout 300`) before any service starts, which outlasted the previous fixed waits of 60 to 90 seconds.
+
+### Changed
+
+- `service_hermes`: `config.yaml` now always carries `dashboard.trusted_proxies` and `dashboard.public_url` as owned leaves, at upstream's defaults when unset, so a first converge with this version writes them once. Both keys are read by earlier images too, at the same defaults.
+- `service_hermes`: the dashboard option gates live in `_dashboard_gates.yml`, and the molecule scenario runs each refusal and a near-miss.
+
 ## [2.5.1] — 2026-12-05
 
 ### Fixed
