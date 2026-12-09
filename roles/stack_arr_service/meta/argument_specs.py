@@ -94,7 +94,9 @@ argument_specs = ArgumentSpecs(
                             type="bool",
                             required=False,
                             description=[
-                                "Run the service under an init process (`init: true` in the compose file), for an image that ships none and so never reaps zombie children. Omitted or false renders no `init:` key."
+                                "Run the service under an init process (`init: true` in the compose file),",
+                                "for an image that ships none and so never reaps zombie children.",
+                                "Omitted or false renders no `init:` key.",
                             ],
                         ),
                         "devices": OptionSpec(type="list", elements="str", required=False),
