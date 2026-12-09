@@ -9,6 +9,12 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.8.0] — 2026-12-09
+
+### Added
+
+- `stack_arr_service`: optional per-service `arr_service.init` (bool). When true the compose file sets `init: true`, so an image that ships no init process (it never reaps zombie children) runs under one. Omitted or false renders no `init:` key, so existing services are unchanged.
+
 ## [2.7.0] — 2026-12-05
 
 ### Added

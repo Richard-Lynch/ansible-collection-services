@@ -41,7 +41,7 @@ or pin it in `requirements.yml`:
 ```yaml
 collections:
   - name: richard_lynch.services
-    version: "2.4.0"
+    version: "2.8.0"
 ```
 
 Requires ansible-core >=2.19.0.
