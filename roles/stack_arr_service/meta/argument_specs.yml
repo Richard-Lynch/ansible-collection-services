@@ -86,6 +86,13 @@ argument_specs:
               - Extra/overriding environment beyond the common PUID/PGID/UMASK/TZ set.
             type: dict
             required: false
+          init:
+            description:
+              - 'Run the service under an init process (`init: true` in the compose file),'
+              - for an image that ships none and so never reaps zombie children.
+              - 'Omitted or false renders no `init:` key.'
+            type: bool
+            required: false
           devices:
             type: list
             required: false

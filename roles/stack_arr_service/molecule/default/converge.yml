@@ -16,7 +16,7 @@
   tasks:
     - name: Make render dirs
       ansible.builtin.file: { path: "{{ render_dir }}/{{ item }}", state: directory, mode: "0755" }
-      loop: [sonarr, jellyfin, downloads]
+      loop: [sonarr, jellyfin, downloads, seerr, seerr_off]
 
     # --- sonarr: the common mold, WITH an exportarr sidecar ------------------------------------
     - name: Render sonarr (linuxserver + exportarr sidecar)
@@ -80,6 +80,29 @@
               - "jellyfin.example.com"
             service_port: 8096
             entrypoints: "websecure,websecure_alt"
+
+    # --- init: true renders the key; init: false (the near miss) and an omitted init render none ---
+    - name: Render a service with init true
+      ansible.builtin.template:
+        src: "{{ compose_template }}"
+        dest: "{{ render_dir }}/seerr/docker-compose.yml"
+        mode: "0600"
+      vars:
+        arr_service_name: seerr
+        arr_service:
+          image: "ghcr.io/example/seerr:1.0.0"
+          init: true
+
+    - name: Render a service with init false
+      ansible.builtin.template:
+        src: "{{ compose_template }}"
+        dest: "{{ render_dir }}/seerr_off/docker-compose.yml"
+        mode: "0600"
+      vars:
+        arr_service_name: seerr_off
+        arr_service:
+          image: "ghcr.io/example/seerr:1.0.0"
+          init: false
 
     # --- qbittorrent: network_mode + raw_extra_services (a VPN sibling) -------------------------
     # Rendered to a dir NAMED using the same expression as tasks/setup_vars.yml

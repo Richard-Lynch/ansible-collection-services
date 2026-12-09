@@ -7,7 +7,7 @@
   tasks:
     - name: Read rendered files
       ansible.builtin.slurp: { src: "{{ render_dir }}/{{ item }}/docker-compose.yml" }
-      loop: [sonarr, jellyfin, downloads]
+      loop: [sonarr, jellyfin, downloads, seerr, seerr_off]
       register: _files
 
     - name: Decode
@@ -15,6 +15,8 @@
         sonarr_compose: "{{ _files.results[0].content | b64decode }}"
         jellyfin_compose: "{{ _files.results[1].content | b64decode }}"
         qbt_compose: "{{ _files.results[2].content | b64decode }}"
+        init_on_compose: "{{ _files.results[3].content | b64decode }}"
+        init_off_compose: "{{ _files.results[4].content | b64decode }}"
 
     - name: sonarr — pinned image, common env, traefik labels, exportarr sidecar pinned to v2.3.0
       ansible.builtin.assert:
@@ -74,6 +76,16 @@
           - "'NET_ADMIN' in qbt_compose"
         fail_msg: "qbittorrent compose missing network_mode or the raw gluetun sibling container."
 
+    - name: init — only an explicit true renders the key; omitted and false render none
+      ansible.builtin.assert:
+        that:
+          - "'init: true' in init_on_compose"
+          - "'init:' not in init_off_compose"
+          - "'init:' not in sonarr_compose"
+          - "'init:' not in jellyfin_compose"
+          - "'init:' not in qbt_compose"
+        fail_msg: "init rendered for a service that did not ask for it, or missing for one that did."
+
     - name: No file contains an un-rendered Jinja delimiter (would mean a broken template)
       vars:
         jinja_open: "{{ '{' ~ '{' }}"
@@ -82,6 +94,7 @@
           - jinja_open not in sonarr_compose
           - jinja_open not in jellyfin_compose
           - jinja_open not in qbt_compose
+          - jinja_open not in init_on_compose
         fail_msg: "Rendered compose still contains a literal Jinja expression — template bug."
         success_msg: "All representative arr-service composes render cleanly."
 

@@ -75,8 +75,11 @@ generated from it). Key ones:
   name differs (for example one created with a typo), so the role writes to the directory that is
   actually used instead of creating a second one beside it.
 - `arr_service` (required) — per-service `dict`: `image`, `container_name`, `config_volume`,
-  `extra_volumes`, `environment`, `devices`, `group_add`, `network_mode`, `traefik`, `exportarr`,
+  `extra_volumes`, `environment`, `devices`, `group_add`, `init`, `network_mode`, `traefik`, `exportarr`,
   `raw_extra_services`.
+- `arr_service.init` (optional, default `false`) — renders `init: true` on the service so an image with no init
+  process of its own still reaps child processes; when omitted or false no `init:` key is rendered and the
+  compose file is unchanged.
 - `arr_service_svc_zone` (optional) — a DNS zone; when set, `<router>.<zone>` is appended to the
   service's Traefik `Host()` rule (opt out per service with `svc_dns: false`).
 - `arr_network` (default `traefik`) — shared external docker network name.

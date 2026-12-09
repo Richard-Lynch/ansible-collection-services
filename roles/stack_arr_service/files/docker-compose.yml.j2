@@ -13,6 +13,9 @@ services:
     image: {{ arr_service.image }}
     container_name: {{ arr_service.container_name | default(arr_service_name) }}
     restart: unless-stopped
+{% if arr_service.init | default(false) | bool %}
+    init: true
+{% endif %}
 {% if arr_service.command is defined %}
     command: {{ arr_service.command }}
 {% endif %}
