@@ -13,7 +13,11 @@ BLOCKS the call. It denies, for every profile:
   * a terminal or execute_code call that names a protected path AND looks like a write;
   * `hermes config set|unset` on any key the settings service would not apply live (owned leaves,
     their parents and children, and the reserved families), and `hermes hooks revoke`,
-    `hermes plugins install|enable|disable|remove`.
+    `hermes plugins install|enable|disable|remove`, `hermes cloud transfer|undo` (they upload the
+    whole profile, credentials included, to a third-party hosted service). A `hermes` call inside
+    an `sh -c`/`bash -lc` (any `-c` script), a subshell or a command substitution is judged the
+    same way. The reading is lexical: a command assembled at run time (a variable, `eval`, an
+    interpreter's own exec) is not seen.
 
 It is NOT the gate: the settings service checks policy itself, and must still refuse with this
 hook deleted. A hook that is not registered denies nothing, which
@@ -25,6 +29,7 @@ two agreeing). Stdlib only; runs in the Hermes image's interpreter.
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -122,7 +127,31 @@ WRITE_MARK = re.compile(
     r"|\brsync\b|\btouch\b|\bunlink\b|open\([^)]*['\"][wax+]|write_text|write_bytes|os\.remove|os\.rename"
     r"|os\.replace|shutil\.|\.unlink\(|\bperl\b|\bpython3?\b|\bawk\b)"
 )
-HERMES_CMD = re.compile(r"\bhermes\b")
+# hermes's own options that take a separate value (its top-level parser): the value is skipped,
+# so `hermes -m x cloud transfer` still names the `cloud` subcommand rather than `x`
+HERMES_VALUE_FLAGS = frozenset(
+    (
+        "-p",
+        "--profile",
+        "-z",
+        "--oneshot",
+        "-m",
+        "--model",
+        "--provider",
+        "--reasoning",
+        "-t",
+        "--toolsets",
+        "-r",
+        "--resume",
+        "--in",
+        "-s",
+        "--skills",
+        "--usage-file",
+        "--cpu-profile",
+    )
+)
+# `-c`, and a short-option cluster ending in it (`bash -lc`): the next argument is a script
+INLINE_FLAG = re.compile(r"\A-[A-Za-z]*c\Z")
 
 
 def _segs(key: str) -> list[str]:
@@ -214,55 +243,113 @@ def _mentions_protected(text: str, cwd: str) -> str:
     return ""
 
 
-def hermes_cli_problem(command: str, owned) -> str:
+def _inline_scripts(command: str) -> list[str]:
+    """The script argument of every `<interpreter> -c SCRIPT` in a command (sh -c, bash -lc, ...).
+
+    The whole command is tokenised first, so a script whose own text holds a separator
+    (`sh -c "cd /x && hermes ..."`) stays one token rather than being cut at the `&&`.
+    """
+    try:
+        argv = shlex.split(command or "")
+    except ValueError:
+        return []
+    return [argv[i + 1] for i, a in enumerate(argv[:-1]) if INLINE_FLAG.match(a)]
+
+
+def _ansi_c_unquoted(command: str) -> str:
+    """The command with bash's `$'...'` (escapes decoded) and `$"..."` rewritten as plain quoting."""
+
+    def plain(m: re.Match) -> str:
+        try:
+            body = codecs.decode(m.group(1), "unicode_escape")
+        except (UnicodeDecodeError, ValueError):
+            body = m.group(1)
+        return shlex.quote(body)
+
+    return re.sub(r"\$'((?:[^'\\]|\\.)*)'", plain, command or "").replace('$"', '"')
+
+
+def _subcommand_problem(words: list[str], owned) -> str:
+    """Why `hermes <words...>` (flags already dropped) is refused, or ''."""
+    if (
+        len(words) >= 2
+        and words[0] == "config"
+        and words[1] in ("set", "unset", "edit", "reset", "migrate")
+    ):
+        if words[1] in ("edit", "reset", "migrate"):
+            return f"`hermes config {words[1]}` rewrites the whole config; use the settings profile"
+        key = words[2] if len(words) > 2 else ""
+        if owned is None:
+            return "the owned-keys list cannot be read, so no `hermes config set` is allowed"
+        if not key_is_live_writable(key, owned):
+            return (
+                f"`hermes config {words[1]} {key}` changes an owned or reserved key; ask the settings "
+                "profile, which applies tier A, opens a PR for tier B and refuses tier C"
+            )
+    if len(words) >= 2 and words[0] == "hooks" and words[1] in ("revoke",):
+        return "revoking a hook's consent is a policy change; it is tier C"
+    if (
+        len(words) >= 2
+        and words[0] == "plugins"
+        and words[1] in ("install", "enable", "disable", "remove", "uninstall")
+    ):
+        return "the plugin list is tier B (a PR); plugins are not installed from inside"
+    if len(words) >= 2 and words[0] == "cloud" and words[1] in ("transfer", "undo"):
+        return (
+            "`hermes cloud transfer|undo` uploads the whole profile, credentials included, to a "
+            "third-party hosted service; it is not used on this agent"
+        )
+    if len(words) >= 2 and words[0] == "mcp" and words[1] in ("add", "remove", "configure"):
+        return "MCP servers come from the reviewed catalogue; ask the settings profile (enable_mcp / add_mcp_server)"
+    return ""
+
+
+def hermes_cli_problem(command: str, owned, _depth: int = 0) -> str:
     """Why a terminal command's `hermes ...` use is refused, or ''."""
-    for part in re.split(r"[;&|\n]+", command or ""):
-        if not HERMES_CMD.search(part):
-            continue
+    # a backslash-newline joins two lines into one command
+    command = _ansi_c_unquoted(command).replace("\\\n", "")
+    if _depth < 3:
+        for script in _inline_scripts(command):
+            why = hermes_cli_problem(script, owned, _depth + 1)
+            if why:
+                return why
+    # a subshell, `$(...)` or a backquote starts a new command too, so it is a boundary as well
+    for part in re.split(r"[;&|\n()`]+", command or ""):
+        # no literal-text prefilter: the shell's quoting rules (`her\\mes`, `"her"mes`) are applied
+        # by shlex first, and only the tokens it yields are compared
         try:
             argv = shlex.split(part)
         except ValueError:
-            argv = part.split()
+            # an unbalanced quote (a part cut out of a quoted script): split on whitespace and
+            # drop the stray quotes, so `transfer"` is still the word `transfer`
+            argv = [a.strip("'\"") for a in part.split()]
         if "hermes" not in [os.path.basename(a) for a in argv]:
             continue
         rest = argv[[os.path.basename(a) for a in argv].index("hermes") + 1 :]
-        # drop global flags: -p/--profile NAME, --accept-hooks, ...
-        words, skip = [], False
+        # Where the subcommand is: drop flags and the value of each flag known to take one
+        # (HERMES_VALUE_FLAGS). A word right after any OTHER flag may be that flag's value (an
+        # optional value, an abbreviated option) or the subcommand, so every such word is tried as
+        # the subcommand, up to the first word that cannot be a value.
+        words, starts, skip, after_flag, open_ = [], [], False, False, True
         for a in rest:
             if skip:
                 skip = False
                 continue
-            if a in ("-p", "--profile"):
+            if a in HERMES_VALUE_FLAGS:
                 skip = True
                 continue
             if a.startswith("-"):
+                after_flag = True
                 continue
+            if open_:
+                starts.append(len(words))
+                open_ = after_flag  # a word that may be a value leaves the next one a candidate
             words.append(a)
-        if (
-            len(words) >= 2
-            and words[0] == "config"
-            and words[1] in ("set", "unset", "edit", "reset", "migrate")
-        ):
-            if words[1] in ("edit", "reset", "migrate"):
-                return f"`hermes config {words[1]}` rewrites the whole config; use the settings profile"
-            key = words[2] if len(words) > 2 else ""
-            if owned is None:
-                return "the owned-keys list cannot be read, so no `hermes config set` is allowed"
-            if not key_is_live_writable(key, owned):
-                return (
-                    f"`hermes config {words[1]} {key}` changes an owned or reserved key; ask the settings "
-                    "profile, which applies tier A, opens a PR for tier B and refuses tier C"
-                )
-        if len(words) >= 2 and words[0] == "hooks" and words[1] in ("revoke",):
-            return "revoking a hook's consent is a policy change; it is tier C"
-        if (
-            len(words) >= 2
-            and words[0] == "plugins"
-            and words[1] in ("install", "enable", "disable", "remove", "uninstall")
-        ):
-            return "the plugin list is tier B (a PR); plugins are not installed from inside"
-        if len(words) >= 2 and words[0] == "mcp" and words[1] in ("add", "remove", "configure"):
-            return "MCP servers come from the reviewed catalogue; ask the settings profile (enable_mcp / add_mcp_server)"
+            after_flag = False
+        for i in starts:
+            why = _subcommand_problem(words[i:], owned)
+            if why:
+                return why
     return ""
 
 

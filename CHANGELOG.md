@@ -9,6 +9,17 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.9.0] — 2026-12-12
+
+### Added
+
+- `service_hermes`: the policy hook denies `hermes cloud transfer` and `hermes cloud undo` for every profile. Both upload the agent's whole profile, credentials included, to a third-party hosted service. The subcommand is found after any options (`hermes cloud --new x transfer`), and `hermes cloud list` stays allowed.
+
+### Changed
+
+- `service_hermes`: the policy hook judges a `hermes` call inside an inline script (`sh -c`, `bash -lc`, any `-c` argument), a subshell or a command substitution the same way as a direct one, so wrapping a denied command in a shell no longer hides it.
+- `service_hermes`: the policy hook compares the `hermes` name and its subcommand after shell unquoting (`her\mes`, `"cloud"`, bash's `$'...'`), joins backslash-continued lines, skips the value of each Hermes option that takes one (`-m`, `--provider`, ...), and also tries the word after any other option as the subcommand (an optional value such as `--continue SESSION`, an abbreviated option), so none of these spellings hides a denied subcommand.
+
 ## [2.8.0] — 2026-12-09
 
 ### Added
