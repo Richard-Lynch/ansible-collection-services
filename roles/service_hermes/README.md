@@ -214,7 +214,8 @@ Three independent layers keep the settings tiers, and each reads the one
    `webhook_subscriptions.json`, the policy directory and the managed scope;
    shell or `execute_code` writes that name those paths;
    `hermes config set|unset` on any key the service would not apply live;
-   `hermes hooks revoke`, `plugins install|...`, `mcp add|...`. It **escalates**
+   `hermes hooks revoke`, `plugins install|...`, `mcp add|...`,
+   `cloud transfer|undo` (also inside an `sh -c` script). It **escalates**
    every settings-service write to the human approval gate, which fails closed
    where no human is present.
 

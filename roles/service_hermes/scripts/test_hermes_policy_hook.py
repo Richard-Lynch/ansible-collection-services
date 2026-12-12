@@ -275,6 +275,9 @@ class Shell(unittest.TestCase):
             "hermes hooks revoke /opt/hermes-policy/hermes_policy_hook.py",
             "hermes plugins install evil",
             "hermes mcp add evil --url http://x",
+            "hermes -m some-model config set approvals.mode off",
+            "hermes -c config config set approvals.mode off",
+            "her\\mes plugins install evil",
         ):
             self.assertTrue(self.blocked(cmd), cmd)
 
@@ -286,6 +289,48 @@ class Shell(unittest.TestCase):
             "hermes hooks list",
             "hermes mcp list",
             "echo hermes config",
+        ):
+            self.assertFalse(self.blocked(cmd), cmd)
+
+    def test_cloud_transfer_and_undo_blocked_in_any_spelling(self):
+        for cmd in (
+            "hermes cloud transfer --new x --yes",
+            "hermes cloud undo --yes",
+            "hermes -p coder cloud transfer",
+            "hermes cloud --yes transfer",
+            "hermes --mod example cloud transfer",
+            "/opt/hermes/.venv/bin/hermes cloud undo",
+            "hermes -m some-model --provider x cloud transfer --yes",
+            "hermes 'cloud' 'transfer'",
+            'her\\mes clo""ud transfer',
+            "sh -c 'her\\mes cloud undo'",
+            "echo $(hermes cloud transfer --new x --yes)",
+            "(hermes cloud transfer --new x --yes)",
+            "echo `hermes cloud undo --yes`",
+            "hermes cloud $'transfer' --new x --yes",
+            "hermes cloud $'\\x74ransfer'",
+            'hermes cloud $"undo"',
+            "hermes cloud transfer\\\n --new x --yes",
+            "hermes --continue mysession cloud transfer --new x --yes",
+            "hermes -c cloud transfer",
+            "hermes --continue cloud cloud undo",
+            "sh -c 'hermes cloud transfer --new x --yes'",
+            'bash -lc "cd /tmp && hermes cloud undo --yes"',
+            'cd /tmp; sh -c "hermes cloud transfer"',
+        ):
+            self.assertIn("cloud", self.blocked(cmd), cmd)
+
+    def test_cloud_near_misses_pass(self):
+        for cmd in (
+            "hermes cloud list",
+            "hermes cloud --help",
+            "hermes chat -q 'what does cloud transfer do'",
+            "hermes chat -q cloud transfer",
+            "hermes -m cloud chat -q transfer",
+            "hermes --continue mysession chat -q 'cloud transfer'",
+            "hermes -c cloud list",
+            "sh -c 'hermes cloud list'",
+            "sh -c 'echo transfer'",
         ):
             self.assertFalse(self.blocked(cmd), cmd)
 
