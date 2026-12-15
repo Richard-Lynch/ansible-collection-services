@@ -665,6 +665,40 @@ argument_specs:
         choices:
           - amd64
           - arm64
+      hermes_source_overlays:
+        description:
+          - Source files that replace the image's own copies in the GATEWAY container
+          - (a carried upstream patch). Each src is copied root-owned 0644 to
+          - <hermes_config_dir>/overlays/<path> and mounted read-only at
+          - /opt/hermes/<path>; a changed file restarts the stack. Non-empty needs
+          - hermes_source_overlays_base_digest equal to hermes_image_digest. Empty (the
+          - default) mounts nothing and removes the role's overlays directory.
+        type: list
+        required: false
+        default: []
+        elements: dict
+        options:
+          path:
+            description:
+              - Path of the file inside the Hermes source tree, relative to
+              - /opt/hermes (e.g. tools/mcp/example.py). No leading slash, no
+              - dot-dot segment, and it must end in .py.
+            type: str
+            required: true
+          src:
+            description:
+              - Controller-side path of the replacement file.
+            type: str
+            required: true
+      hermes_source_overlays_base_digest:
+        description:
+          - The image digest the overlays were made against. The role refuses to run
+          - when hermes_source_overlays is non-empty and this differs from
+          - 'hermes_image_digest: rebase the patch on the new release, or drop it once'
+          - upstream ships the fix.
+        type: str
+        required: false
+        default: ''
       hermes_cron_scripts_config:
         description:
           - Non-secret settings for the cron scripts, rendered to

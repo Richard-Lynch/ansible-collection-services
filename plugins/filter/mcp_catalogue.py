@@ -21,10 +21,22 @@ reviewed and is not:
   * an http transport without a URL, a stdio one without a command, an unknown transport;
   * no `tools_include` (an absent include is "every tool the server offers", which nobody reviewed);
   * a declared enablement naming a server the catalogue lacks, or a client the entry does not allow.
+
+An entry may also carry an optional `elicitation` mapping, copied as-is into
+`config["elicitation"]` (how the client answers the server's elicitation requests). Its
+shape is checked here: a mapping whose keys are `enabled` (a bool), `timeout` (a number > 0) and
+`rules` (a list of mappings). What a rule says is the client's to validate, so the catalogue stays
+decoupled from that schema. Elicitation rules must not contain secrets: a `${...}` reference
+anywhere in the block (it is not env-expanded), a credential-shaped key at any depth (compared
+with only its letters and digits: apikey, token, password, secret, authorization, ...) and a
+credential-shaped string key or value (Bearer, Basic, gh?_, github_pat_, sk-, AKIA, xox?-, a JWT, a
+PEM private key) are refused, and a refusal never echoes what it refused. An entry without it
+renders exactly as before.
 """
 
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any
 
@@ -40,6 +52,35 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,40}$")
 ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 REF_RE = re.compile(r"\$\{([A-Z][A-Z0-9_]*)\}")
 TRANSPORTS = ("http", "stdio")
+ELICITATION_KEYS = ("enabled", "timeout", "rules")
+# Elicitation rules carry approval answers (ALLOW_ONCE and the like), never secrets. A key is
+# credential-shaped when, lower-cased with everything but letters and digits removed, it contains
+# one of these words (so X-Api-Key, api-key and API_KEY all read "apikey").
+SECRET_KEY_WORDS = (
+    "apikey",
+    "token",
+    "password",
+    "passwd",
+    "passphrase",
+    "secret",
+    "bearer",
+    "credential",
+    "authorization",
+    "privatekey",
+    "accesskey",
+)
+# String values with a recognisable credential shape, at any depth.
+SECRET_VALUE_RES = (
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/-]{8,}"),
+    re.compile(r"(?i)\bbasic\s+[A-Za-z0-9+/]{16,}={0,2}"),
+    re.compile(r"(?<![A-Za-z0-9_-])gh[pousr]_[A-Za-z0-9]{20,}"),
+    re.compile(r"(?<![A-Za-z0-9_-])github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}"),
+    re.compile(r"(?<![A-Za-z0-9_-])xox[a-z]-[A-Za-z0-9-]{6,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\."),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
+)
 
 
 def _fail(msg: str) -> None:
@@ -60,6 +101,68 @@ def _only_refs(name: str, where: str, value: Any, env_names: list[str]) -> None:
     for ref in refs:
         if ref not in env_names:
             _fail(f"{name}: {where} references ${{{ref}}}, which is not listed in env_names")
+
+
+def _elicitation(name: str, value: Any) -> dict:
+    """Check the shape of an entry's `elicitation` block and return a deep copy of it."""
+    if not isinstance(value, dict):
+        _fail(f"{name}: elicitation must be a mapping")
+    # The secret walk runs first, so no later message (the unknown-key list) can echo a secret key.
+    _no_secrets_in_elicitation(name, value, "elicitation")
+    unknown = sorted(str(k) for k in value if k not in ELICITATION_KEYS)
+    if unknown:
+        _fail(
+            f"{name}: elicitation has unknown key(s) {unknown}; allowed: {list(ELICITATION_KEYS)}"
+        )
+    if "enabled" in value and not isinstance(value["enabled"], bool):
+        _fail(f"{name}: elicitation.enabled must be true or false")
+    if "timeout" in value:
+        timeout = value["timeout"]
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+            _fail(f"{name}: elicitation.timeout must be a number greater than 0")
+    if "rules" in value:
+        rules = value["rules"]
+        if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
+            _fail(f"{name}: elicitation.rules must be a list of mappings")
+    return copy.deepcopy(value)
+
+
+def _no_secrets_in_elicitation(name: str, value: Any, where: str) -> None:
+    """Elicitation rules must not contain secrets. Refuse, at any depth: a ${...} reference (the
+    block is not env-expanded, so one would be a mistake), a credential-shaped key, and a string
+    value with a recognisable credential shape. A refused key or value is never echoed: the message
+    names its position only."""
+    if isinstance(value, str):
+        if "${" in value:
+            _fail(
+                f"{name}: {where} contains a ${{...}} reference; elicitation is not env-expanded "
+                "and elicitation rules must not contain secrets"
+            )
+        if any(r.search(value) for r in SECRET_VALUE_RES):
+            _fail(
+                f"{name}: {where} holds a credential-shaped value (not shown); elicitation rules "
+                "must not contain secrets"
+            )
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            key = str(k)
+            # Neither the key nor the value is ever echoed: a refused key may itself be a secret.
+            if "${" in key or any(r.search(key) for r in SECRET_VALUE_RES):
+                _fail(
+                    f"{name}: {where} has a credential-shaped key (not shown); elicitation rules "
+                    "must not contain secrets"
+                )
+            norm = re.sub(r"[^a-z0-9]", "", key.lower())
+            if any(word in norm for word in SECRET_KEY_WORDS):
+                _fail(
+                    f"{name}: {where} has a credential-shaped key (not shown); elicitation rules "
+                    "must not contain secrets"
+                )
+            # The key passed both checks, so naming it in a deeper refusal's path is safe.
+            _no_secrets_in_elicitation(name, v, f"{where}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for i, v in enumerate(value):
+            _no_secrets_in_elicitation(name, v, f"{where}[{i}]")
 
 
 def mcp_catalogue_document(servers: Any, clients: Any = None) -> dict:
@@ -133,6 +236,8 @@ def mcp_catalogue_document(servers: Any, clients: Any = None) -> dict:
                 f"{name}: tools_include must list the reviewed tools (an absent include loads every tool)"
             )
         config["tools"] = {"include": list(include)}
+        if "elicitation" in s:
+            config["elicitation"] = _elicitation(name, s["elicitation"])
         allowed = s.get("clients")
         if (
             not isinstance(allowed, list)

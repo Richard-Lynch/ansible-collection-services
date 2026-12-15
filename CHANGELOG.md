@@ -9,6 +9,13 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.10.0] — 2026-12-15
+
+### Added
+
+- `mcp_catalogue_document` (and so `config_mcp_servers`): an entry may carry an optional `elicitation` mapping, copied as-is into that server's rendered `config.elicitation` (how the client answers the server's elicitation requests). Its keys must be `enabled` (a bool), `timeout` (a number above 0) and `rules` (a list of mappings); anything else is refused. Elicitation rules must not contain secrets: a `${...}` reference anywhere in the block (it is not env-expanded), a credential-shaped key at any depth (compared on its letters and digits only: apikey, token, password, passwd, passphrase, secret, bearer, credential, authorization, privatekey, accesskey) and a credential-shaped string key or value (`Bearer <token>`, `Basic <credentials>`, `gh[pousr]_`, `github_pat_`, `sk-`, `AKIA`, `xox?-`, a JWT, a PEM private key) are refused; a refusal names the position only, never the refused key or value. What a rule says is otherwise left to the client to validate. An entry without the key renders exactly as before.
+- `service_hermes`: `hermes_source_overlays` (default `[]`) carries an upstream fix as a replacement source file until it is released. Each `{path, src}` is copied root-owned 0644 to `<hermes_config_dir>/overlays/<path>` and mounted read-only at `/opt/hermes/<path>` in the gateway container only; a changed overlay restarts the stack. `hermes_source_overlays_base_digest` names the image digest the overlays were made against, and the role refuses to run while it differs from `hermes_image_digest`, so a pin bump stops until the carry is rebased or dropped. It also refuses an absolute path, a `..`, `.` or empty segment, a path not ending in `.py` or listed twice, and a `src` missing on the controller. An empty list mounts nothing and removes the role's overlays directory.
+
 ## [2.9.0] — 2026-12-12
 
 ### Added

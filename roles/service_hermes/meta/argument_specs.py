@@ -865,6 +865,52 @@ argument_specs = ArgumentSpecs(
                     choices=["amd64", "arm64"],
                     description=["Release architecture of the gh tarball (the guest's)."],
                 ),
+                # A carried upstream patch: a fixed source file mounted over the image's own copy
+                # until upstream releases the fix. The image runs from its source tree at
+                # /opt/hermes (its WORKDIR; the project is not pip-installed), so a read-only file
+                # mount there replaces the module. Tied to the digest it was made against, so a pin
+                # bump cannot silently keep a stale copy of a file the new release changed.
+                "hermes_source_overlays": OptionSpec(
+                    type="list",
+                    elements="dict",
+                    required=False,
+                    default=[],
+                    options={
+                        "path": OptionSpec(
+                            type="str",
+                            required=True,
+                            description=[
+                                "Path of the file inside the Hermes source tree, relative to",
+                                "/opt/hermes (e.g. tools/mcp/example.py). No leading slash, no",
+                                "dot-dot segment, and it must end in .py.",
+                            ],
+                        ),
+                        "src": OptionSpec(
+                            type="str",
+                            required=True,
+                            description=["Controller-side path of the replacement file."],
+                        ),
+                    },
+                    description=[
+                        "Source files that replace the image's own copies in the GATEWAY container",
+                        "(a carried upstream patch). Each src is copied root-owned 0644 to",
+                        "<hermes_config_dir>/overlays/<path> and mounted read-only at",
+                        "/opt/hermes/<path>; a changed file restarts the stack. Non-empty needs",
+                        "hermes_source_overlays_base_digest equal to hermes_image_digest. Empty (the",
+                        "default) mounts nothing and removes the role's overlays directory.",
+                    ],
+                ),
+                "hermes_source_overlays_base_digest": OptionSpec(
+                    type="str",
+                    required=False,
+                    default="",
+                    description=[
+                        "The image digest the overlays were made against. The role refuses to run",
+                        "when hermes_source_overlays is non-empty and this differs from",
+                        "hermes_image_digest: rebase the patch on the new release, or drop it once",
+                        "upstream ships the fix.",
+                    ],
+                ),
                 "hermes_cron_scripts_config": OptionSpec(
                     type="dict",
                     required=False,

@@ -13,6 +13,13 @@ hermes_gateway_discover_models: true
 hermes_gateway_models: [example-provider/model-large]
 hermes_default_model: example-provider/model-large
 hermes_tool_loop_hard_stop: true
+# The source overlays, delivered for real into render_root/overlays: made against the pin, so the
+# gate passes. A stale overlay seeded by prepare.yml must be pruned.
+hermes_image_digest: sha256:55e192fba0cd4fde61142abbff5adeacff40efdb482ccd0ff877924bd274f909
+hermes_source_overlays_base_digest: sha256:55e192fba0cd4fde61142abbff5adeacff40efdb482ccd0ff877924bd274f909
+hermes_source_overlays:
+  - {path: tools/mcp/example_patch.py, src: "{{ playbook_dir }}/fixtures/overlays/example_patch.py"}
+  - {path: example_top.py, src: "{{ playbook_dir }}/fixtures/overlays/example_top.py"}
 hermes__merge_quiesce: false
 # agent_dir.py (the dashboard theme writer) checks the anchor's owner; the scenario runs unprivileged.
 hermes__estate_uid: "{{ lookup('pipe', 'id -u') | int }}"

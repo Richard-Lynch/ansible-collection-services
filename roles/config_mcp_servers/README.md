@@ -26,9 +26,31 @@ which client may load them) for several kinds of caller.
 - an unknown transport, an http server with no URL, a stdio server with no
   command, a duplicate name;
 - a declared enablement naming a server not in the catalogue, or a client the
-  entry does not allow.
+  entry does not allow;
+- an `elicitation` block that is not a mapping, has a key other than `enabled`
+  (a bool), `timeout` (a number above 0) and `rules` (a list of mappings), or
+  carries a value of the wrong type; or one that holds a `${...}` reference
+  anywhere, a credential-shaped key at any depth (compared on its letters and
+  digits only, so `X-Api-Key`, `api-key` and `API_KEY` all match: apikey, token,
+  password, passwd, passphrase, secret, bearer, credential, authorization,
+  privatekey, accesskey), or a string key or value shaped like a credential
+  (`Bearer <token>`, `Basic <credentials>`, `gh[pousr]_`, `github_pat_`, `sk-`,
+  `AKIA`, `xox?-`, a JWT, a PEM private key). The refusal names the position
+  only, never the refused key or value.
 
 Nothing is written when any of these fires.
+
+## Elicitation (optional, per entry)
+
+An entry's `elicitation` mapping is copied as-is into that server's rendered
+`config.elicitation`: how the client answers the server's elicitation requests
+(for example, rules that auto-answer a known confirmation prompt). The filter
+checks its shape; what a rule says is the client's to validate, so the
+catalogue does not follow the client's rule schema. Elicitation rules must not
+contain secrets: the block is not env-expanded, so a `${NAME}` reference there
+would be a mistake, and a rule's values are approval answers (such as
+`ALLOW_ONCE`), never credentials. Both are refused. An entry without the key
+renders exactly as before.
 
 ## Inputs
 
@@ -61,6 +83,10 @@ required). All three are the caller's configuration.
         tools_include: [get_ticket]
         clients: [default]
         reviewed_by: alice
+        elicitation:            # optional
+          enabled: true
+          timeout: 30
+          rules: []             # each rule a mapping, in the client's own rule schema
     mcp_clients:
       default: [docs]
 ```

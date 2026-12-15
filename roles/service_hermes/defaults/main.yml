@@ -394,6 +394,20 @@ hermes_gh_cli_sha256__default: ''
 # Release architecture of the gh tarball (the guest's).
 hermes_gh_cli_arch__default: amd64
 
+# Source files that replace the image's own copies in the GATEWAY container
+# (a carried upstream patch). Each src is copied root-owned 0644 to
+# <hermes_config_dir>/overlays/<path> and mounted read-only at
+# /opt/hermes/<path>; a changed file restarts the stack. Non-empty needs
+# hermes_source_overlays_base_digest equal to hermes_image_digest. Empty (the
+# default) mounts nothing and removes the role's overlays directory.
+hermes_source_overlays__default: []
+
+# The image digest the overlays were made against. The role refuses to run
+# when hermes_source_overlays is non-empty and this differs from
+# hermes_image_digest: rebase the patch on the new release, or drop it once
+# upstream ships the fix.
+hermes_source_overlays_base_digest__default: ''
+
 # Non-secret settings for the cron scripts, rendered to
 # estate-scripts/automations.json, seen by the agent as
 # scripts/estate/automations.json (a cron script does not inherit the

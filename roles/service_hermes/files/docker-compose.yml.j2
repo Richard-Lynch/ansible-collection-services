@@ -55,6 +55,13 @@ services:
       # path carries the version, so an upgrade recreates rather than keeping a stale inode.
       - {{ hermes_config_dir }}/tools/gh_{{ hermes_gh_cli_version }}_linux_{{ hermes_gh_cli_arch }}/bin/gh:/usr/local/bin/gh:ro
 {% endif %}
+{% for overlay in hermes_source_overlays %}
+{# A carried upstream patch (hermes_source_overlays), READ-ONLY, over the image's own copy of the
+   file: the image runs from its source tree at /opt/hermes. This service only; the settings
+   service is not patched. FILE mounts keep their inode, so the role restarts the stack when an
+   overlay changes; an empty list renders no line here. #}
+      - {{ hermes_config_dir }}/overlays/{{ overlay.path }}:/opt/hermes/{{ overlay.path }}:ro
+{% endfor %}
 {% if hermes_webhook_enabled | bool and hermes_webhook_subscriptions_readonly | bool %}
 {# The dynamic-subscription store, READ-ONLY. Upstream honours a hand-written `toolsets` on a
    dynamic route, so a writable file is a self-grant of terminal that no hook can reliably see. A
