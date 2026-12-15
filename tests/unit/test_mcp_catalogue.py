@@ -191,10 +191,12 @@ def test_elicitation_near_misses_pass(block):
         ({"rules": ["accept"]}, "elicitation.rules must be a list of mappings"),
         ({"rule": []}, "elicitation has unknown key(s) ['rule']"),
         ({"enabled": "yes"}, "elicitation.enabled must be true or false"),
-        ({"timeout": 0}, "elicitation.timeout must be a number greater than 0"),
-        ({"timeout": -5}, "elicitation.timeout must be a number greater than 0"),
-        ({"timeout": "30"}, "elicitation.timeout must be a number greater than 0"),
-        ({"timeout": True}, "elicitation.timeout must be a number greater than 0"),
+        ({"timeout": 0}, "elicitation.timeout must be a finite number greater than 0"),
+        ({"timeout": -5}, "elicitation.timeout must be a finite number greater than 0"),
+        ({"timeout": "30"}, "elicitation.timeout must be a finite number greater than 0"),
+        ({"timeout": True}, "elicitation.timeout must be a finite number greater than 0"),
+        ({"timeout": float("nan")}, "elicitation.timeout must be a finite number greater than 0"),
+        ({"timeout": float("inf")}, "elicitation.timeout must be a finite number greater than 0"),
     ],
 )
 def test_bad_elicitation_refused(block, message):
@@ -266,6 +268,7 @@ def test_elicitation_approval_answers_pass():
     [
         "Bearer abc123def456",
         "Basic dXNlcjpwYXNzd29yZDEyMw==",
+        "Basic dXNlcjpwYXNz",
         "ghp_" + "A" * 36,
         "gho_" + "A" * 36,
         "ghu_" + "A" * 36,
@@ -300,6 +303,8 @@ def test_elicitation_credential_shaped_value_refused(value):
         "task-sk-1",
         "Ask the bearer later",
         "risk-assessment",
+        "Basic plan only",
+        "basic usage",
     ],
 )
 def test_elicitation_approval_answer_values_pass(answer):
@@ -316,6 +321,7 @@ def test_elicitation_approval_answer_values_pass(answer):
     [
         "Bearer abc123def456",
         "Basic dXNlcjpwYXNzd29yZDEyMw==",
+        "Basic dXNlcjpwYXNz",
         "ghp_" + "B" * 36,
         "github_pat_" + "B" * 22,
         "sk-" + "b" * 20,

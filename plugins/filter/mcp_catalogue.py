@@ -36,7 +36,10 @@ renders exactly as before.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import copy
+import math
 import re
 from typing import Any
 
@@ -83,6 +86,22 @@ SECRET_VALUE_RES = (
 )
 
 
+# A Basic credential of any length: the token after "Basic" decodes (strict base64) to user:pass.
+BASIC_RE = re.compile(r"(?i)\bbasic\s+([A-Za-z0-9+/]{4,}={0,2})(?![A-Za-z0-9+/=])")
+
+
+def _credential_shaped(text: str) -> bool:
+    if any(r.search(text) for r in SECRET_VALUE_RES):
+        return True
+    for token in BASIC_RE.findall(text):
+        try:
+            if b":" in base64.b64decode(token, validate=True):
+                return True
+        except (binascii.Error, ValueError):
+            continue
+    return False
+
+
 def _fail(msg: str) -> None:
     raise AnsibleFilterError(f"mcp_catalogue: {msg}")
 
@@ -118,8 +137,13 @@ def _elicitation(name: str, value: Any) -> dict:
         _fail(f"{name}: elicitation.enabled must be true or false")
     if "timeout" in value:
         timeout = value["timeout"]
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
-            _fail(f"{name}: elicitation.timeout must be a number greater than 0")
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            _fail(f"{name}: elicitation.timeout must be a finite number greater than 0")
     if "rules" in value:
         rules = value["rules"]
         if not isinstance(rules, list) or not all(isinstance(r, dict) for r in rules):
@@ -138,7 +162,7 @@ def _no_secrets_in_elicitation(name: str, value: Any, where: str) -> None:
                 f"{name}: {where} contains a ${{...}} reference; elicitation is not env-expanded "
                 "and elicitation rules must not contain secrets"
             )
-        if any(r.search(value) for r in SECRET_VALUE_RES):
+        if _credential_shaped(value):
             _fail(
                 f"{name}: {where} holds a credential-shaped value (not shown); elicitation rules "
                 "must not contain secrets"
@@ -147,7 +171,7 @@ def _no_secrets_in_elicitation(name: str, value: Any, where: str) -> None:
         for k, v in value.items():
             key = str(k)
             # Neither the key nor the value is ever echoed: a refused key may itself be a secret.
-            if "${" in key or any(r.search(key) for r in SECRET_VALUE_RES):
+            if "${" in key or _credential_shaped(key):
                 _fail(
                     f"{name}: {where} has a credential-shaped key (not shown); elicitation rules "
                     "must not contain secrets"

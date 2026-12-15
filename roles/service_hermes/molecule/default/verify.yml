@@ -1346,6 +1346,9 @@
         - why: an absolute path
           overlays: [{path: /opt/hermes/tools/mcp/example_patch.py, src: "{{ _good_src }}"}]
           expect: not a relative path
+        - why: a path Compose would interpolate
+          overlays: [{path: tools/$HOME.py, src: "{{ _good_src }}"}]
+          expect: not a relative path
         - why: a dot-dot segment
           overlays: [{path: tools/../../etc/example_patch.py, src: "{{ _good_src }}"}]
           expect: not a relative path

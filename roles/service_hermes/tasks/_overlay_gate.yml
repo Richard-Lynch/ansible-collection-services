@@ -32,11 +32,15 @@
       - "'' not in item.path.split('/')"
       - "'.' not in item.path.split('/')"
       - item.path.endswith('.py')
+      # Safe filename characters only: the path lands unquoted in the compose volume spec, where
+      # `$` is interpolated and `:`/`#`/spaces change the meaning, so the mounted file would not
+      # be the one delivered.
+      - item.path is match('^[A-Za-z0-9_./-]+$')
       - hermes_source_overlays | selectattr('path', 'equalto', item.path) | list | length == 1
     fail_msg: >-
       Overlay path '{{ item.path }}' is not a relative path inside the Hermes source tree: it must
-      not start with '/', must have no '..', '.' or empty segment, must end in .py, and may be
-      listed only once.
+      not start with '/', must have no '..', '.' or empty segment, must end in .py, may use only
+      letters, digits, '_', '-', '.' and '/', and may be listed only once.
     quiet: true
   loop: "{{ hermes_source_overlays }}"
   loop_control: { label: "{{ item.path }}" }
