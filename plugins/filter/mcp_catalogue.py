@@ -87,7 +87,7 @@ SECRET_VALUE_RES = (
 
 
 # A Basic credential of any length: the token after "Basic" decodes (strict base64) to user:pass.
-BASIC_RE = re.compile(r"(?i)\bbasic\s+([A-Za-z0-9+/]{4,}={0,2})(?![A-Za-z0-9+/=])")
+BASIC_RE = re.compile(r"(?i)\bbasic\s+([A-Za-z0-9+/]{2,}={0,2})(?![A-Za-z0-9+/=])")
 
 
 def _credential_shaped(text: str) -> bool:
