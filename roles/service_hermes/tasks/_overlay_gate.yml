@@ -1,0 +1,58 @@
+---
+# The source-overlay gate, its own task file so a molecule scenario can feed it each bad overlay
+# and prove it refuses (as _pin_gate.yml does for the image pin).
+#
+# Expects the role's options already resolved, and is included only when hermes_source_overlays is
+# non-empty: an empty list carries no patch, so there is nothing to check.
+
+- name: HARD GATE — the overlays were made against the pinned image
+  # An overlay is a whole copy of an upstream file with a fix applied. On any other release that
+  # file may have changed, and the copy would silently put the OLD file back over the new one:
+  # undoing upstream's changes, or importing names the new release no longer has. So a pin bump
+  # stops here until the carry is rebased or dropped.
+  ansible.builtin.assert:
+    that:
+      - hermes_source_overlays_base_digest == hermes_image_digest
+    fail_msg: >-
+      The source overlays were made against image '{{ hermes_source_overlays_base_digest or '(unset)' }}'
+      but the pin is now '{{ hermes_image_digest }}'. Rebase each overlay on the pinned release and
+      set hermes_source_overlays_base_digest to the new digest, or remove the carry
+      (hermes_source_overlays: []) if the release already ships the fix.
+    quiet: true
+
+- name: HARD GATE — each overlay path is a relative .py path inside the source tree, named once
+  # The path becomes both a guest path under <hermes_config_dir>/overlays and a container path
+  # under /opt/hermes, so an absolute path or a dot-dot segment would write and mount outside both.
+  ansible.builtin.assert:
+    that:
+      - item.path is string
+      - item.path | length > 0
+      - not item.path.startswith('/')
+      - "'..' not in item.path.split('/')"
+      - "'' not in item.path.split('/')"
+      - "'.' not in item.path.split('/')"
+      - item.path.endswith('.py')
+      # Safe filename characters only: the path lands unquoted in the compose volume spec, where
+      # `$` is interpolated and `:`/`#`/spaces change the meaning, so the mounted file would not
+      # be the one delivered.
+      - item.path is match('^[A-Za-z0-9_./-]+$')
+      - hermes_source_overlays | selectattr('path', 'equalto', item.path) | list | length == 1
+    fail_msg: >-
+      Overlay path '{{ item.path }}' is not a relative path inside the Hermes source tree: it must
+      not start with '/', must have no '..', '.' or empty segment, must end in .py, may use only
+      letters, digits, '_', '-', '.' and '/', and may be listed only once.
+    quiet: true
+  loop: "{{ hermes_source_overlays }}"
+  loop_control: { label: "{{ item.path }}" }
+
+- name: HARD GATE — each overlay source exists on the controller
+  # `is file` is evaluated on the controller, where `copy` reads src from.
+  ansible.builtin.assert:
+    that:
+      - item.src is string
+      - item.src is file
+    fail_msg: >-
+      Overlay source '{{ item.src }}' (for {{ item.path }}) is not a file on the controller.
+    quiet: true
+  loop: "{{ hermes_source_overlays }}"
+  loop_control: { label: "{{ item.path }}" }

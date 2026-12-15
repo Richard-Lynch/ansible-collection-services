@@ -1,0 +1,29 @@
+---
+# One bad overlay declaration: the gate must FAIL, and fail on the overlay gate rather than on
+# something unrelated (the same shape as pin_case.yml).
+- name: "Refuse: {{ overlay_case.why }}"
+  block:
+    - name: Run the overlay gate with the bad declaration
+      ansible.builtin.include_role:
+        name: service_hermes
+        tasks_from: _overlay_gate
+      vars:
+        hermes_image_digest: "{{ overlay_pin }}"
+        hermes_source_overlays_base_digest: "{{ overlay_case.base | default(overlay_pin) }}"
+        hermes_source_overlays: "{{ overlay_case.overlays }}"
+    - name: The gate let a bad overlay through
+      ansible.builtin.fail:
+        msg: "overlay gate ACCEPTED: {{ overlay_case.why }}"
+  rescue:
+    # A looped assert fails with "One or more items failed"; the gate's own message is on the item.
+    - name: The refusal must come from the overlay gate, with its remediation
+      vars:
+        _msgs: >-
+          {{ ([ansible_failed_result.msg | default('')]
+              + (ansible_failed_result.results | default([])
+                 | map(attribute='msg', default='') | list)) | join(' | ') }}
+      ansible.builtin.assert:
+        that:
+          - overlay_case.expect in _msgs
+        fail_msg: "{{ overlay_case.why }}: failed, but not on the overlay gate: {{ _msgs }}"
+        quiet: true

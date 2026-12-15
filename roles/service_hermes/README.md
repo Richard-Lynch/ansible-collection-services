@@ -28,6 +28,8 @@ _inside one image_, so there is nothing to split into a second compose service.
   cron jobs** and their scripts, the agent's own **mailbox**, **Slack** (Socket
   Mode), **Kanban → Slack** card threads, and the GitHub CLI for the Kanban PR
   completion contract.
+- Optional **source overlays**: an upstream fix carried as a read-only file
+  mount until it is released, tied to the image digest it was made against.
 
 ## Inputs
 
@@ -320,6 +322,31 @@ tarball, sha256-verified, root-owned under `<hermes_config_dir>/tools`, and
 FILE-mount the binary `:ro` at `/usr/local/bin/gh`. The version is in the source
 path, so an upgrade recreates the container.
 
+## Carrying an upstream patch (source overlays)
+
+The image runs Hermes from its source tree at `/opt/hermes` (the WORKDIR; the
+project is not pip-installed), so a fix merged upstream but not yet released can
+be carried as a replacement file until the next release ships it.
+
+| option                               | default | what it does                                                                                                                                                                                                  |
+| ------------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hermes_source_overlays`             | `[]`    | a list of `{path, src}`: `src` (on the controller) is copied root-owned 0644 to `<hermes_config_dir>/overlays/<path>` and FILE-mounted `:ro` at `/opt/hermes/<path>` in the **gateway** container only       |
+| `hermes_source_overlays_base_digest` | `""`    | the image digest the overlays were made against; with any overlay declared, the role **refuses** to run unless it equals `hermes_image_digest`, so a pin bump stops until the carry is rebased or dropped |
+
+```yaml
+hermes_source_overlays:
+  - path: tools/mcp/example.py            # relative to /opt/hermes, ends in .py
+    src: "{{ playbook_dir }}/files/hermes-overlays/example.py"
+hermes_source_overlays_base_digest: sha256:<the digest the patch was made against>
+```
+
+The gate also refuses a `path` that is absolute, has a `..`, `.` or empty
+segment, does not end in `.py` or is listed twice, and a `src` that is not a
+file on the controller. A changed overlay restarts the stack (a file mount keeps
+its old inode until the container starts again). **Removal is the empty list**:
+no mount renders, and the role deletes its own `<hermes_config_dir>/overlays`
+directory, which restarts the stack once more onto the image's own files.
+
 ## Why the role renders `.env` and `config.yaml` instead of running `hermes setup`
 
 Hermes's documented first-run path is an **interactive wizard** that writes
@@ -496,7 +523,10 @@ in-bounds A-range leaf; `idempotence` requires `changed=0`; verify asserts on
 parsed files that unowned keys survived, owned leaves were restored, the
 in-bounds leaf was left alone, `owned-keys.json` carries no secret, a no-drift
 run writes nothing, an unparseable file stops the converge untouched, and each
-malformed image pin is refused. A concurrent-write fixture (`race_case.yml`)
+malformed image pin is refused. The `full` variant mounts two source overlays
+read-only (the others none), the real delivery prunes a stale overlay and an
+empty list removes the directory, and the overlay gate refuses a moved pin, a
+bad path and a missing source, with a valid declaration as the near-miss. A concurrent-write fixture (`race_case.yml`)
 runs a dashboard-style writer through the real merge, with a CONTROL that must
 show a lost update, so the fixture cannot pass by being blind. The scripts have
 their own unit tests (`scripts/test_*.py`), and the filters theirs.

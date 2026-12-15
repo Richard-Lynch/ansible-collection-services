@@ -83,6 +83,26 @@
         quiet: true
       loop: [full, minimal, headless]
 
+    # ---- source overlays (a carried upstream patch) ----------------------------------------
+    - name: Each declared overlay is one read-only mount into the gateway's source tree, in full only
+      # Written out, not derived from the option: a template that dropped `:ro`, mounted under the
+      # wrong root, or rendered a line for an empty list fails here.
+      ansible.builtin.assert:
+        that:
+          - >-
+            compose.full.services.hermes.volumes | select('search', '/overlays/') | list ==
+            ['/tmp/molecule-hermes/full/overlays/tools/mcp/example_patch.py:/opt/hermes/tools/mcp/example_patch.py:ro',
+             '/tmp/molecule-hermes/full/overlays/example_top.py:/opt/hermes/example_top.py:ro']
+          - compose.minimal.services.hermes.volumes | select('search', '/overlays/') | list == []
+          - compose.headless.services.hermes.volumes | select('search', '/overlays/') | list == []
+          # The gateway only: the settings service (same image) is not patched.
+          - compose.full.services['hermes-settings'].volumes | select('search', '/overlays/') | list == []
+        fail_msg: >-
+          overlay mounts: full {{ compose.full.services.hermes.volumes | select('search', '/overlays/') | list }},
+          minimal {{ compose.minimal.services.hermes.volumes | select('search', '/overlays/') | list }},
+          headless {{ compose.headless.services.hermes.volumes | select('search', '/overlays/') | list }}.
+        quiet: true
+
     - name: The entrypoint must keep s6's /init as PID 1
       # `/init` is s6-overlay's PID 1: it runs the cont-init.d scripts and builds the
       # supervision tree before any service starts, and it reaps the orphaned grandchildren the
@@ -1241,6 +1261,117 @@
           - (cmp.minimal + cmp.headless) | select('search', '/usr/local/bin/gh') | list | length == 0
           - "'/data/' not in (cmp.full | select('search', '/usr/local/bin/gh') | first).split(':')[0]"
         quiet: true
+
+    # ---- source overlays: delivered by the real tasks in converge (play 2) ------------------
+    - name: List the delivered overlays
+      ansible.builtin.find:
+        paths: "{{ render_root }}/overlays"
+        recurse: true
+        hidden: true
+      register: _ov
+
+    - name: Exactly the declared overlays are there at 0644, and the stale one is gone
+      vars:
+        _rel: "{{ _ov.files | map(attribute='path') | map('relpath', render_root ~ '/overlays') | sort | list }}"
+      ansible.builtin.assert:
+        that:
+          - _rel == ['example_top.py', 'tools/mcp/example_patch.py']
+          - _ov.files | map(attribute='mode') | unique | list == ['0644']
+        fail_msg: "delivered overlays: {{ _rel }}, modes {{ _ov.files | map(attribute='mode') | unique | list }}"
+        quiet: true
+
+    - name: The delivered overlay is byte-identical to its source
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop:
+        - "{{ render_root }}/overlays/tools/mcp/example_patch.py"
+        - "{{ playbook_dir }}/fixtures/overlays/example_patch.py"
+      register: _ovst
+      loop_control: { label: "{{ item | basename }}" }
+
+    - name: Same bytes
+      ansible.builtin.assert:
+        that:
+          - _ovst.results[0].stat.checksum == _ovst.results[1].stat.checksum
+        quiet: true
+
+    - name: Removal - an empty overlay list removes the role's overlays directory
+      block:
+        - name: Declare no overlays
+          ansible.builtin.set_fact: { hermes_source_overlays: [] }
+        - name: Run the delivery with the empty list
+          ansible.builtin.include_role: { name: service_hermes, tasks_from: _source_overlays, public: true }
+        - name: Look for the directory
+          ansible.builtin.stat: { path: "{{ render_root }}/overlays" }
+          register: _ovdir
+        - name: The directory is gone, and the run reported the change (so the stack restarts)
+          ansible.builtin.assert:
+            that:
+              - not _ovdir.stat.exists
+              - hermes__overlays_changed | bool
+            fail_msg: "overlays dir exists={{ _ovdir.stat.exists }}, changed={{ hermes__overlays_changed }}"
+            quiet: true
+        - name: Run the delivery with the empty list again
+          ansible.builtin.include_role: { name: service_hermes, tasks_from: _source_overlays, public: true }
+        - name: Nothing left to remove is no change
+          ansible.builtin.assert:
+            that:
+              - not (hermes__overlays_changed | bool)
+            quiet: true
+      always:
+        - name: Back to the declared overlays
+          ansible.builtin.set_fact:
+            hermes_source_overlays:
+              - {path: tools/mcp/example_patch.py, src: "{{ playbook_dir }}/fixtures/overlays/example_patch.py"}
+              - {path: example_top.py, src: "{{ playbook_dir }}/fixtures/overlays/example_top.py"}
+        - name: Deliver them again
+          ansible.builtin.include_role: { name: service_hermes, tasks_from: _source_overlays, public: true }
+
+    - name: Each bad overlay declaration is refused by the gate
+      ansible.builtin.include_tasks: overlay_case.yml
+      loop_control: { loop_var: overlay_case, label: "{{ overlay_case.why }}" }
+      vars:
+        overlay_pin: sha256:55e192fba0cd4fde61142abbff5adeacff40efdb482ccd0ff877924bd274f909
+        _good_src: "{{ playbook_dir }}/fixtures/overlays/example_patch.py"
+      loop:
+        - why: made against another image (the pin moved)
+          base: sha256:0000000000000000000000000000000000000000000000000000000000000000
+          overlays: [{path: tools/mcp/example_patch.py, src: "{{ _good_src }}"}]
+          expect: Rebase each overlay
+        - why: no base digest declared
+          base: ""
+          overlays: [{path: tools/mcp/example_patch.py, src: "{{ _good_src }}"}]
+          expect: (unset)
+        - why: an absolute path
+          overlays: [{path: /opt/hermes/tools/mcp/example_patch.py, src: "{{ _good_src }}"}]
+          expect: not a relative path
+        - why: a path Compose would interpolate
+          overlays: [{path: tools/$HOME.py, src: "{{ _good_src }}"}]
+          expect: not a relative path
+        - why: a dot-dot segment
+          overlays: [{path: tools/../../etc/example_patch.py, src: "{{ _good_src }}"}]
+          expect: not a relative path
+        - why: not a Python file
+          overlays: [{path: tools/mcp/example_patch.txt, src: "{{ _good_src }}"}]
+          expect: not a relative path
+        - why: the same path twice
+          overlays:
+            - {path: tools/mcp/example_patch.py, src: "{{ _good_src }}"}
+            - {path: tools/mcp/example_patch.py, src: "{{ _good_src }}"}
+          expect: not a relative path
+        - why: a source missing on the controller
+          overlays: [{path: tools/mcp/example_patch.py, src: "{{ playbook_dir }}/fixtures/overlays/absent.py"}]
+          expect: is not a file on the controller
+
+    - name: A well-formed overlay made against the pin passes the same gate (near-miss)
+      ansible.builtin.include_role:
+        name: service_hermes
+        tasks_from: _overlay_gate
+      vars:
+        hermes_image_digest: sha256:55e192fba0cd4fde61142abbff5adeacff40efdb482ccd0ff877924bd274f909
+        hermes_source_overlays_base_digest: sha256:55e192fba0cd4fde61142abbff5adeacff40efdb482ccd0ff877924bd274f909
+        hermes_source_overlays: [{path: tools/mcp/example_patch.py, src: "{{ playbook_dir }}/fixtures/overlays/example_patch.py"}]
 
     - name: Prune - a skill removed from the source leaves the guest
       block:

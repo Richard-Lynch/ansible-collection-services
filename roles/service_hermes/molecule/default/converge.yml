@@ -87,6 +87,9 @@
     # The gh CLI mount (the PR completion contract): full renders it, minimal/headless prove it absent.
     hermes_gh_cli_version: ""
     hermes_gh_cli_arch: amd64
+    # The source-overlay mounts (a carried upstream patch): full renders two, minimal/headless
+    # prove an empty list renders none.
+    hermes_source_overlays: []
   tasks:
     - name: Create the render directories
       ansible.builtin.file:
@@ -112,6 +115,9 @@
         hermes_config_dir: "{{ render_root }}/full"
         hermes_skills_source: "{{ playbook_dir }}/fixtures/skills"
         hermes_gh_cli_version: "2.103.3"
+        hermes_source_overlays:
+          - {path: tools/mcp/example_patch.py, src: "{{ playbook_dir }}/fixtures/overlays/example_patch.py"}
+          - {path: example_top.py, src: "{{ playbook_dir }}/fixtures/overlays/example_top.py"}
         hermes_settings_service_enabled: true
         hermes_settings_profiles: [default, settings, coder]
         hermes_settings_github_repo: "example/settings"
@@ -257,6 +263,14 @@
       ansible.builtin.include_role:
         name: service_hermes
         tasks_from: _estate_skills
+        public: true
+
+    # Through the gate and the real delivery (vars/merge.yml declares two overlays; prepare.yml
+    # seeded a stale one the prune must remove). Re-run by the idempotence step.
+    - name: Deliver the source overlays
+      ansible.builtin.include_role:
+        name: service_hermes
+        tasks_from: _source_overlays
         public: true
 
     # Through the confined writer, as on the guest. Re-run by molecule's idempotence step, which

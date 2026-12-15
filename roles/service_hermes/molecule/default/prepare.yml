@@ -57,6 +57,19 @@
         content: "stale\n"
         mode: "0444"
 
+    # An overlay delivered earlier and since dropped from the list: the delivery must prune it.
+    - name: Create the stale overlay's directory
+      ansible.builtin.file:
+        path: "{{ render_root }}/overlays/retired"
+        state: directory
+        mode: "0755"
+
+    - name: Seed a stale overlay the list no longer names
+      ansible.builtin.copy:
+        dest: "{{ render_root }}/overlays/retired/old_patch.py"
+        content: "OLD = True\n"
+        mode: "0644"
+
     # Automations play: a data dir; a stale cron script in the STAGING dir the source no longer has (the
     # prune must remove it); a personal script beside estate/ (nothing may touch it); and a legacy
     # copy in data/scripts/estate as the earlier delivery left it (shadowed by the mount on the

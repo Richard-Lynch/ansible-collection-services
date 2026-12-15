@@ -1,0 +1,83 @@
+---
+# Carry upstream source patches ("overlays") into the GATEWAY container until upstream releases them.
+#
+# WHY A FILE MOUNT WORKS: the image runs Hermes from its source tree at /opt/hermes (the WORKDIR;
+# the project is not pip-installed), so a file mounted read-only at /opt/hermes/<path> IS the module
+# Python imports. Python's default timestamp check sees the new source and ignores the image's
+# cached bytecode for it.
+#
+# HOW: each src is copied root-owned 0644 to <hermes_config_dir>/overlays/<path>, outside data/, so
+# nothing the agent can write decides what lands there (AGENTTREE-01), and the compose file mounts
+# it `:ro` in the gateway service only. A FILE mount keeps the inode it was started with, so a
+# changed overlay restarts the stack (main.yml ORs hermes__overlays_changed into the restart
+# decision); a start binds the path afresh.
+#
+# REMOVAL IS THE EMPTY LIST: no volume lines render, and the role's own overlays directory goes.
+# Every overlay carries the digest it was made against, and _overlay_gate.yml refuses a mismatch.
+#
+# No owner: declared. The play connects as root on the guest, so these are root-owned there, and a
+# scenario running as an ordinary user can still run the same tasks (as _estate_skills.yml does).
+
+- name: HARD GATE — the overlays are well-formed and made against the pinned image
+  ansible.builtin.include_tasks: _overlay_gate.yml
+  when: hermes_source_overlays | length > 0
+
+- name: Deliver the overlays read-only
+  when: hermes_source_overlays | length > 0
+  block:
+    - name: Ensure the overlays root and each overlay's directory exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: >-
+        {{ ([hermes_config_dir ~ '/overlays']
+            + (hermes_source_overlays | map(attribute='path') | map('dirname') | select
+               | map('regex_replace', '^', hermes_config_dir ~ '/overlays/') | list))
+           | unique }}
+
+    - name: Copy each overlay, read-only to the container
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ hermes_config_dir }}/overlays/{{ item.path }}"
+        mode: "0644"
+      loop: "{{ hermes_source_overlays }}"
+      loop_control: { label: "{{ item.path }}" }
+      register: hermes__overlays_copy
+
+    - name: List what is delivered now
+      ansible.builtin.find:
+        paths: "{{ hermes_config_dir }}/overlays"
+        recurse: true
+        hidden: true
+      register: hermes__overlays_dest
+
+    # An overlay REMOVED from the list must leave the guest too. Its volume line is gone from the
+    # compose file already; the file is pruned so the directory holds exactly the carried patches.
+    - name: Remove delivered files the list no longer names
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: >-
+        {{ hermes__overlays_dest.files | map(attribute='path')
+           | map('relpath', hermes_config_dir ~ '/overlays') | list
+           | difference(hermes_source_overlays | map(attribute='path') | list)
+           | map('regex_replace', '^', hermes_config_dir ~ '/overlays/') | list }}
+      loop_control: { label: "{{ item }}" }
+      register: hermes__overlays_prune
+
+# The directory is the role's own (nothing else writes under <hermes_config_dir>/overlays), so with no
+# overlay declared it is removed whole.
+- name: Remove the role's overlays directory when no overlay is declared
+  ansible.builtin.file:
+    path: "{{ hermes_config_dir }}/overlays"
+    state: absent
+  when: hermes_source_overlays | length == 0
+  register: hermes__overlays_removed
+
+- name: Record whether an overlay changed on this run
+  ansible.builtin.set_fact:
+    hermes__overlays_changed: >-
+      {{ (hermes__overlays_copy.changed | default(false) | bool)
+         or (hermes__overlays_prune.changed | default(false) | bool)
+         or (hermes__overlays_removed.changed | default(false) | bool) }}

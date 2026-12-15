@@ -26,7 +26,10 @@ argument_specs:
           - command, args and env; tools_include (required, non-empty); clients (the
           - profiles that may enable it); env_names (credentials the client's .env must
           - carry, referenced only as dollar-brace NAME); destinations; reviewed_by
-          - (a human; pending is refused).
+          - (a human; pending is refused); optionally elicitation (a mapping of
+          - enabled, timeout and rules, copied into the client config as-is; its
+          - 'shape is checked, and elicitation rules must not contain secrets: a'
+          - dollar-brace reference or a credential-shaped key is refused).
         type: list
         required: true
         elements: dict
