@@ -51,15 +51,22 @@ def session_id_for(probe_id):
 
 
 def create_hidden_session(probe_id):
-    """Create the probe's session and hide it; (session_id, None) or (None, error)."""
+    """Create the probe's session and hide it: (session_id, error). The id is kept once the
+    create succeeded, even when the hide failed, so the run still lands in it and the read-back
+    after the run retries the hide and reports the result."""
     sid = session_id_for(probe_id)
     try:
         call("POST", "/api/sessions", {"id": sid, "title": f"probe {probe_id} {RUN_TAG}"})
+    except urllib.error.HTTPError as exc:
+        return None, f"session-create-{exc.code}"
+    except (urllib.error.URLError, OSError, ValueError, TimeoutError) as exc:
+        return None, f"session-create-{type(exc).__name__}"
+    try:
         call("PATCH", f"/api/sessions/{sid}", {"hidden": True})
     except urllib.error.HTTPError as exc:
-        return None, f"session-{exc.code}"
+        return sid, f"session-hide-{exc.code}"
     except (urllib.error.URLError, OSError, ValueError, TimeoutError) as exc:
-        return None, f"session-{type(exc).__name__}"
+        return sid, f"session-hide-{type(exc).__name__}"
     return sid, None
 
 

@@ -547,6 +547,11 @@ class Probes(unittest.TestCase):
         self.assertEqual(prom_value(p, "hermes_probe_pass_ratio"), 1)
         self.assertEqual(prom_value(p, "hermes_probe_sessions", 'state="unknown"'), 2)
         self.assertEqual(prom_value(p, "hermes_probe_sessions", 'state="hidden"'), 0)
+        hist = (Path(self.cfg["state_dir"]) / "probes-history.jsonl").read_text().splitlines()
+        self.assertEqual(
+            json.loads(hist[-1])["session_errors"],
+            {"p-math": "session-create-404", "p-skill": "session-create-404"},
+        )
 
     def test_empty_probe_set_is_refused(self):
         (self.root / "probes.json").write_text("[]")

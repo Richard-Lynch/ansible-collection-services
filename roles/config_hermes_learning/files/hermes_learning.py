@@ -695,6 +695,7 @@ def cmd_probes(cfg: dict) -> int:
                 "tool_calls": len(r.get("tools", [])),
                 "seconds": r.get("seconds", 0),
                 "hidden": r.get("hidden"),
+                "session_error": r.get("session_error", ""),
             }
         )
     sessions = session_states(results)
@@ -727,6 +728,7 @@ def cmd_probes(cfg: dict) -> int:
         "failed": [r["id"] for r in results if not r["pass"]],
         "reasons": {r["id"]: r["reason"] for r in results if not r["pass"]},
         "sessions": sessions,
+        "session_errors": {r["id"]: r["session_error"] for r in results if r["session_error"]},
     }
     state_dir.mkdir(parents=True, exist_ok=True)
     with history.open("a", encoding="utf-8") as fh:
