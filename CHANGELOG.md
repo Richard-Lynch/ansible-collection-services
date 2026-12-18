@@ -9,6 +9,12 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.12.1] — 2026-12-18
+
+### Fixed
+
+- `service_coding_worker`: the live tmux test classes in `test_worker_sessiond.py` no longer reach the tmux server of whoever runs the suite. They set `TMUX_TMPDIR` but left `$TMUX` set, and tmux prefers `$TMUX`, so their `tmux kill-server` teardowns killed the caller's own server when the suite ran inside tmux. Each class now removes `TMUX` and `TMUX_PANE` for its duration and restores them, every kill goes through a helper that refuses to run unless that isolation holds, and a regression test runs the live classes against a surrounding throwaway server and fails if its sentinel session dies.
+
 ## [2.12.0] — 2026-12-18
 
 ### Added
