@@ -346,8 +346,16 @@ class EndToEnd(unittest.TestCase):
 
 
 class FakeRuns(http.server.BaseHTTPRequestHandler):
+    """The agent's /v1/runs and /api/sessions, as far as the probe runner uses them.
+
+    `sessions_api`: "ok" keeps the hidden flag, "absent" answers 404 on /api/sessions (an agent
+    without the sessions API), "ignores_hidden" accepts the PATCH but never stores the flag.
+    """
+
     answers: dict = {}
     runs: dict = {}
+    sessions: dict = {}
+    sessions_api = "ok"
 
     def log_message(self, *a):
         pass
@@ -360,16 +368,50 @@ class FakeRuns(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _body(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+
+    def _session(self, sid):
+        return {
+            "id": sid,
+            "hidden": self.sessions[sid]["hidden"],
+            "title": self.sessions[sid].get("title"),
+        }
+
     def do_POST(self):
         if self.headers.get("Authorization") != "Bearer k":
             return self._json(401, {"error": "bad key"})
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = self._body()
+        if self.path == "/api/sessions":
+            if self.sessions_api == "absent":
+                return self._json(404, {"error": "not found"})
+            if body["id"] in self.sessions:
+                return self._json(409, {"error": "exists"})
+            self.sessions[body["id"]] = {"hidden": False, "title": body.get("title")}
+            return self._json(201, {"session": self._session(body["id"])})
         rid = f"run_{len(self.runs)}"
-        self.runs[rid] = body["input"]
+        sid = body.get("session_id") or rid
+        self.sessions.setdefault(sid, {"hidden": False})
+        self.runs[rid] = (body["input"], sid)
         self._json(202, {"run_id": rid, "status": "queued"})
+
+    def do_PATCH(self):
+        if self.headers.get("Authorization") != "Bearer k":
+            return self._json(401, {"error": "bad key"})
+        sid = self.path.rsplit("/", 1)[-1]
+        body = self._body()
+        if self.sessions_api == "absent" or sid not in self.sessions:
+            return self._json(404, {"error": "not found"})
+        if "hidden" in body and self.sessions_api != "ignores_hidden":
+            self.sessions[sid]["hidden"] = body["hidden"]
+        return self._json(200, {"session": self._session(sid)})
 
     def do_GET(self):
         parts = self.path.strip("/").split("/")
+        if parts[:2] == ["api", "sessions"]:
+            if self.sessions_api == "absent" or parts[2] not in self.sessions:
+                return self._json(404, {"error": "not found"})
+            return self._json(200, {"session": self._session(parts[2])})
         rid = parts[2]
         if parts[-1] == "events":
             data = b'data: {"event": "tool.started", "tool": "skill_view"}\n\n'
@@ -377,13 +419,14 @@ class FakeRuns(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             return self.wfile.write(data)
-        prompt = self.runs[rid]
+        prompt, sid = self.runs[rid]
         self._json(
             200,
             {
                 "status": "completed",
                 "output": self.answers.get(prompt, "no idea"),
                 "usage": {"total_tokens": 7},
+                "session_id": sid,
             },
         )
 
@@ -416,6 +459,7 @@ class Probes(unittest.TestCase):
             )
         )
         self.cfg = make_cfg(self.root, api_url=f"http://127.0.0.1:{self.srv.server_port}")
+        FakeRuns.runs, FakeRuns.sessions, FakeRuns.sessions_api = {}, {}, "ok"
 
     def run_probes(self):
         self.assertEqual(hl.main(["--config", str(self.root / "cfg.json"), "probes"]), 0)
@@ -468,6 +512,46 @@ class Probes(unittest.TestCase):
         p = self.run_probes()
         self.assertEqual(prom_value(p, "hermes_probe_read_ok"), 1)
         self.assertEqual(prom_value(p, "hermes_probe_passed"), 0)
+
+    def test_each_probe_runs_in_its_own_hidden_session(self):
+        FakeRuns.answers = {"17*23?": "391", "canary?": "The canary word is heliotrope."}
+        p = self.run_probes()
+        self.assertEqual(prom_value(p, "hermes_probe_pass_ratio"), 1)
+        self.assertEqual(prom_value(p, "hermes_probe_sessions", 'state="hidden"'), 2)
+        self.assertEqual(prom_value(p, "hermes_probe_sessions", 'state="visible"'), 0)
+        # Every run went to a session created for it, and every one ended hidden.
+        run_sessions = [sid for _, sid in FakeRuns.runs.values()]
+        self.assertEqual(len(set(run_sessions)), 2)
+        self.assertTrue(all(sid.startswith("probe-") for sid in run_sessions))
+        self.assertTrue(all(FakeRuns.sessions[sid]["hidden"] for sid in run_sessions))
+        hist = (Path(self.cfg["state_dir"]) / "probes-history.jsonl").read_text().splitlines()
+        self.assertEqual(
+            json.loads(hist[-1])["sessions"], {"hidden": 2, "visible": 0, "unknown": 0}
+        )
+
+    def test_a_hide_that_does_not_stick_is_reported_visible(self):
+        # MUST FLAG: the agent accepts the PATCH but the flag is not stored; the read-back sees it.
+        FakeRuns.sessions_api = "ignores_hidden"
+        FakeRuns.answers = {"17*23?": "391", "canary?": "The canary word is heliotrope."}
+        p = self.run_probes()
+        self.assertEqual(prom_value(p, "hermes_probe_pass_ratio"), 1)
+        self.assertEqual(prom_value(p, "hermes_probe_sessions", 'state="visible"'), 2)
+        self.assertEqual(prom_value(p, "hermes_probe_sessions", 'state="hidden"'), 0)
+
+    def test_no_sessions_api_still_measures_and_says_unknown(self):
+        # The measurement comes first: without the sessions API the probes still run and are
+        # judged, and their sessions are reported as unknown, never as hidden.
+        FakeRuns.sessions_api = "absent"
+        FakeRuns.answers = {"17*23?": "391", "canary?": "The canary word is heliotrope."}
+        p = self.run_probes()
+        self.assertEqual(prom_value(p, "hermes_probe_pass_ratio"), 1)
+        self.assertEqual(prom_value(p, "hermes_probe_sessions", 'state="unknown"'), 2)
+        self.assertEqual(prom_value(p, "hermes_probe_sessions", 'state="hidden"'), 0)
+        hist = (Path(self.cfg["state_dir"]) / "probes-history.jsonl").read_text().splitlines()
+        self.assertEqual(
+            json.loads(hist[-1])["session_errors"],
+            {"p-math": "session-create-404", "p-skill": "session-create-404"},
+        )
 
     def test_empty_probe_set_is_refused(self):
         (self.root / "probes.json").write_text("[]")

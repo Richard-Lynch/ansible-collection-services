@@ -9,6 +9,16 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.11.0] — 2026-12-18
+
+### Changed
+
+- `config_hermes_learning`: each probe runs in a session the runner creates and marks hidden first (`POST /api/sessions`, then `PATCH /api/sessions/<id> {"hidden": true}`), so the nightly probe set no longer adds sessions to the profile's session list; transcripts stay readable by id. After each run the flag is set again and read back. A probe whose session cannot be created or hidden still runs and is judged.
+
+### Added
+
+- `config_hermes_learning`: `hermes_probe_sessions{state}` counts the last run's probe sessions as `hidden`, `visible` or `unknown` (could not be read back); the probe history and the run's JSON answer carry the same counts.
+
 ## [2.10.0] — 2026-12-15
 
 ### Added
