@@ -662,6 +662,27 @@ class TestMetrics(unittest.TestCase):
 
 HAVE_LIVE = bool(shutil.which("tmux") and shutil.which("git"))
 
+# tmux prefers $TMUX (the caller's own server) over TMUX_TMPDIR when no -S/-L is given, so a live
+# class run from inside tmux would talk to, and `kill-server`, the CALLER's server. Every live
+# class therefore drops these for its duration (setUpClass saves os.environ, tearDownClass
+# restores it) and ends its server only through own_tmux_kill_server(), which refuses to run
+# unless the isolation holds.
+_TMUX_CALLER_VARS = ("TMUX", "TMUX_PANE")
+
+
+def isolate_tmux(sockdir):
+    """Point tmux at a private socket dir and hide the caller's server. Call from setUpClass."""
+    for var in _TMUX_CALLER_VARS:
+        os.environ.pop(var, None)
+    os.environ["TMUX_TMPDIR"] = str(sockdir)
+
+
+def own_tmux_kill_server():
+    """`tmux kill-server` on this class's private server only; raise rather than risk another."""
+    if any(os.environ.get(v) for v in _TMUX_CALLER_VARS) or not os.environ.get("TMUX_TMPDIR"):
+        raise RuntimeError("refusing tmux kill-server: not isolated from the caller's tmux server")
+    subprocess.run(["tmux", "kill-server"], capture_output=True)
+
 
 @unittest.skipUnless(HAVE_LIVE, "no tmux or git on this host")
 class TestLive(unittest.TestCase):
@@ -669,8 +690,8 @@ class TestLive(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="sessiond-"))
         cls.old_env = dict(os.environ)
-        os.environ["TMUX_TMPDIR"] = str(cls.tmp / "tmuxsock")
         (cls.tmp / "tmuxsock").mkdir()
+        isolate_tmux(cls.tmp / "tmuxsock")
         bindir = cls.tmp / "bin"
         bindir.mkdir()
         # A fake `claude` that leaves a background child behind, as a real agent running a build
@@ -722,7 +743,7 @@ class TestLive(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        subprocess.run(["tmux", "kill-server"], capture_output=True)
+        own_tmux_kill_server()
         os.environ.clear()
         os.environ.update(cls.old_env)
         shutil.rmtree(cls.tmp, ignore_errors=True)
@@ -806,7 +827,7 @@ class TestLive(unittest.TestCase):
         s.create("c4", "lab")
         s.launch("c4", "claude", "x")
         self.assertEqual(s.get("c4")["state"], "running")
-        subprocess.run(["tmux", "kill-server"], capture_output=True)
+        own_tmux_kill_server()
         time.sleep(0.3)
         self.assertEqual(s.get("c4")["state"], "vanished")
         # the metric the alert reads sees it: a record tmux no longer has is a disagreement
@@ -1474,7 +1495,7 @@ class TestContainerMode(unittest.TestCase):
         cls.old_env = dict(os.environ)
         # A unix socket path is limited to ~104 bytes on macOS and TMPDIR here is longer than that.
         cls.sockdir = Path(tempfile.mkdtemp(prefix="sd", dir="/tmp"))
-        os.environ["TMUX_TMPDIR"] = str(cls.sockdir)
+        isolate_tmux(cls.sockdir)
         bindir = cls.tmp / "bin"
         bindir.mkdir()
         for name, body in (("docker", FAKE_DOCKER), ("gh", FAKE_GH)):
@@ -1538,7 +1559,7 @@ class TestContainerMode(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        subprocess.run(["tmux", "kill-server"], capture_output=True)
+        own_tmux_kill_server()
         os.environ.clear()
         os.environ.update(cls.old_env)
         shutil.rmtree(cls.tmp, ignore_errors=True)
@@ -1721,7 +1742,7 @@ class TestContainerMode(unittest.TestCase):
         # Wait for the first agent's own record, THEN clear it.
         self.assertIn("--session-id", self.wait_agent()["argv"])
         (self.tmp / "agent.json").unlink()
-        subprocess.run(["tmux", "kill-server"], capture_output=True)
+        own_tmux_kill_server()
         time.sleep(0.3)
         self.assertEqual(s.get("c5")["state"], "vanished")
         pol = self.tmp / "state/cards/c5/policy/managed-settings.json"
@@ -1746,7 +1767,7 @@ class TestContainerMode(unittest.TestCase):
         s = self.sup
         s.create("c5b", "lab")
         s.launch("c5b", "claude", "x")
-        subprocess.run(["tmux", "kill-server"], capture_output=True)
+        own_tmux_kill_server()
         st = json.loads((self.tmp / "docker.json").read_text())
         st["card-c5b"]["labels"].pop("hermes.worker.policy")  # made before the mount existed
         st["card-c5b"]["status"] = "exited"
@@ -1762,7 +1783,7 @@ class TestContainerMode(unittest.TestCase):
         s = self.sup
         s.create("c6", "lab")
         s.launch("c6", "claude", "x")
-        subprocess.run(["tmux", "kill-server"], capture_output=True)
+        own_tmux_kill_server()
         st = json.loads((self.tmp / "docker.json").read_text())
         st["card-c6"]["status"] = "exited"  # what a VM reboot leaves behind
         (self.tmp / "docker.json").write_text(json.dumps(st))
@@ -2413,7 +2434,7 @@ class TestContainerMode(unittest.TestCase):
         s.create("w4", "lab", "card/w4")
         sid = s.launch("w4", "claude", "x")["agent_session_id"]
         s.pause("w4")
-        subprocess.run(["tmux", "kill-server"], capture_output=True)
+        own_tmux_kill_server()
         time.sleep(0.3)
         self.assertEqual(s.get("w4")["state"], "paused")  # the container is still paused
         (self.tmp / "agent.json").unlink(missing_ok=True)
@@ -2436,7 +2457,7 @@ class TestContainerMode(unittest.TestCase):
         s = self.sup
         s.create("w5", "lab", "card/w5")
         sid = s.launch("w5", "claude", "x")["agent_session_id"]
-        subprocess.run(["tmux", "kill-server"], capture_output=True)
+        own_tmux_kill_server()
         time.sleep(0.3)
         (self.tmp / "agent.json").unlink(missing_ok=True)
         s.resume("w5")
@@ -3174,6 +3195,75 @@ class TestExecutionIsolation(unittest.TestCase):
         assert cmd[0] == "env"
         assert f"HOME={tmp_path / 'state/homes/c1'}" in cmd
         assert cmd[-3:] == ["acpx", "sessions", "show"]
+
+
+class TestTmuxIsolation(unittest.TestCase):
+    """The live classes must never reach the tmux server of whoever runs the suite."""
+
+    def test_kill_server_refuses_while_the_callers_server_is_visible(self):
+        for var in _TMUX_CALLER_VARS:
+            with patch.dict(os.environ, {var: "/nonexistent/sock,1,0", "TMUX_TMPDIR": "/x"}):
+                with patch.object(subprocess, "run") as run:
+                    with self.assertRaises(RuntimeError):
+                        own_tmux_kill_server()
+                    run.assert_not_called()
+        with patch.dict(os.environ, {"TMUX_TMPDIR": ""}):
+            for var in _TMUX_CALLER_VARS:
+                os.environ.pop(var, None)
+            with patch.object(subprocess, "run") as run:
+                with self.assertRaises(RuntimeError):
+                    own_tmux_kill_server()
+                run.assert_not_called()
+
+    def test_isolate_tmux_hides_the_caller_and_the_class_restores_it(self):
+        with patch.dict(os.environ, {"TMUX": "/s,1,0", "TMUX_PANE": "%1"}):
+            isolate_tmux("/private/sock")
+            self.assertNotIn("TMUX", os.environ)
+            self.assertNotIn("TMUX_PANE", os.environ)
+            self.assertEqual(os.environ["TMUX_TMPDIR"], "/private/sock")
+        # patch.dict puts the caller's variables back on exit, as each live class's
+        # tearDownClass does from its saved copy of os.environ.
+        self.assertEqual(os.environ.get("TMUX"), self._outer.get("TMUX"))
+
+    def setUp(self):
+        self._outer = dict(os.environ)
+
+    @unittest.skipUnless(HAVE_LIVE, "no tmux or git on this host")
+    @unittest.skipIf(os.environ.get("WORKER_SESSIOND_NESTED"), "already the nested run")
+    def test_live_classes_leave_a_surrounding_tmux_server_alone(self):
+        # Run the live classes as a child that INHERITS $TMUX pointing at a throwaway server
+        # holding a sentinel session. If a class can see that server, its teardown kills the
+        # sentinel and this test fails. The throwaway server is addressed only with -L and
+        # with TMUX removed, so it can never be the server running this suite.
+        name = f"sessiond-iso-{os.getpid()}"
+        clean = {k: v for k, v in os.environ.items() if k not in _TMUX_CALLER_VARS}
+        tmpdir = tempfile.mkdtemp(prefix="iso", dir="/tmp")
+        clean["TMUX_TMPDIR"] = tmpdir
+
+        def tmux(*args):
+            return subprocess.run(
+                ["tmux", "-L", name, *args], env=clean, capture_output=True, text=True, check=False
+            )
+
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        self.addCleanup(tmux, "kill-server")
+        started = tmux("new-session", "-d", "-s", "sentinel", "sleep 3600")
+        self.assertEqual(started.returncode, 0, started.stderr)
+        info = tmux("display-message", "-p", "-t", "sentinel", "#{socket_path},#{pid},0").stdout
+        self.assertTrue(info.strip().count(",") == 2, info)
+        child_env = dict(clean, TMUX=info.strip(), TMUX_PANE="%0", WORKER_SESSIOND_NESTED="1")
+        child_env.pop("TMUX_TMPDIR")  # the child's own classes set theirs; they must not inherit ours
+        got = subprocess.run(
+            [sys.executable, __file__, "TestLive", "TestContainerMode"],
+            env=child_env,
+            capture_output=True,
+            text=True,
+            timeout=900,
+            check=False,
+        )
+        self.assertEqual(got.returncode, 0, got.stderr[-3000:])
+        alive = tmux("list-sessions", "-F", "#{session_name}")
+        self.assertIn("sentinel", alive.stdout, "a live class killed the surrounding tmux server")
 
 
 if __name__ == "__main__":
