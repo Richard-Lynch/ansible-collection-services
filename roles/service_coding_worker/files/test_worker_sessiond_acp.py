@@ -777,6 +777,15 @@ class TestLiveAcpx(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="sd-acp-live-"))
+        # tmux prefers $TMUX (the caller's own server) over TMUX_TMPDIR, so this class's
+        # `tmux list-panes -a` / `kill-session` would hit the caller's server when the suite runs
+        # inside tmux. Hide it and use a private socket dir; tearDownClass restores os.environ.
+        # (Same rule as isolate_tmux() in test_worker_sessiond.py.)
+        cls.old_env = dict(os.environ)
+        cls.sockdir = Path(tempfile.mkdtemp(prefix="sa", dir="/tmp"))
+        for var in ("TMUX", "TMUX_PANE"):
+            os.environ.pop(var, None)
+        os.environ["TMUX_TMPDIR"] = str(cls.sockdir)
         agent = cls.tmp / "mock_agent.py"
         agent.write_text(MOCK_AGENT.replace("__PY__", sys.executable))
         agent.chmod(0o755)
@@ -798,7 +807,11 @@ class TestLiveAcpx(unittest.TestCase):
                 pass
         cls.sd.shutdown()
         cls.mcp.shutdown()
+        subprocess.run(["tmux", "kill-server"], capture_output=True, check=False)  # private socket dir
+        os.environ.clear()
+        os.environ.update(cls.old_env)
         shutil.rmtree(cls.tmp, ignore_errors=True)
+        shutil.rmtree(cls.sockdir, ignore_errors=True)
 
     def tool(self, name, **args):
         body = {

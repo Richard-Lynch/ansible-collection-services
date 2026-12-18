@@ -3253,15 +3253,20 @@ class TestTmuxIsolation(unittest.TestCase):
         self.assertTrue(info.strip().count(",") == 2, info)
         child_env = dict(clean, TMUX=info.strip(), TMUX_PANE="%0", WORKER_SESSIOND_NESTED="1")
         child_env.pop("TMUX_TMPDIR")  # the child's own classes set theirs; they must not inherit ours
-        got = subprocess.run(
-            [sys.executable, __file__, "TestLive", "TestContainerMode"],
-            env=child_env,
-            capture_output=True,
-            text=True,
-            timeout=900,
-            check=False,
-        )
-        self.assertEqual(got.returncode, 0, got.stderr[-3000:])
+        here = Path(__file__).resolve().parent
+        for script, classes in (
+            ("test_worker_sessiond.py", ["TestLive", "TestContainerMode"]),
+            ("test_worker_sessiond_acp.py", ["TestLiveAcpx"]),  # skips itself without acpx
+        ):
+            got = subprocess.run(
+                [sys.executable, str(here / script), *classes],
+                env=child_env,
+                capture_output=True,
+                text=True,
+                timeout=900,
+                check=False,
+            )
+            self.assertEqual(got.returncode, 0, got.stderr[-3000:])
         alive = tmux("list-sessions", "-F", "#{session_name}")
         self.assertIn("sentinel", alive.stdout, "a live class killed the surrounding tmux server")
 
