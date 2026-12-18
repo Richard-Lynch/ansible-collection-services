@@ -10,7 +10,8 @@ gateway key and the Slack token from the container's own environment, exactly as
 
     hermes_learning.py hourly       ledger + pending-age metrics, then the 24 h Slack ping
     hermes_learning.py probes       the fixed probe set through /v1/runs; pass rate as metrics
-    hermes_learning.py consolidate  propose a MEMORY.md rewrite, refuse a > cap loss, STAGE it
+    hermes_learning.py consolidate  propose a MEMORY.md rewrite, refuse a > cap loss, then STAGE it
+                                    for approval or (consolidate.mode apply) APPLY it at once
     hermes_learning.py recall ...   the cold recall test, driven by the caller's recall play
     hermes_learning.py init-store   open the memory provider once so its database exists
 
@@ -53,7 +54,12 @@ SUBSYSTEMS = ("memory", "skills")
 
 
 class Failed(Exception):
-    """A run that must exit non-zero with a one-line reason."""
+    """A run that must exit non-zero with a one-line reason. `stdout` keeps what an inner script
+    printed before it failed, for a caller that streams one JSON line per completed step."""
+
+    def __init__(self, msg: str, stdout: str = ""):
+        super().__init__(msg)
+        self.stdout = stdout
 
 
 # ---------------------------------------------------------------------------------------------
@@ -422,9 +428,12 @@ def run_inner(cfg: dict, name: str, args: dict, timeout: int = 600) -> dict:
     """Run inner_<name>.py with the agent's interpreter and return its JSON answer."""
     script = (HERE / f"inner_{name}.py").read_text(encoding="utf-8")
     payload = json.dumps(args)
+    cwd = None
     if cfg.get("exec_mode") == "local":  # molecule and unit tests: no docker, a fixture HERMES_HOME
         cmd = [cfg.get("local_python", sys.executable), "-", payload]
         env = {**os.environ, "HERMES_HOME": cfg["host_home"]}
+        # the directory standing in for the image's own source tree (inner_apply imports from it)
+        cwd = cfg.get("local_workdir") or None
     else:
         cmd = [
             "docker",
@@ -442,16 +451,22 @@ def run_inner(cfg: dict, name: str, args: dict, timeout: int = 600) -> dict:
         env = None
     try:
         proc = subprocess.run(
-            cmd, input=script, capture_output=True, text=True, timeout=timeout, env=env
+            cmd, input=script, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd
         )
     except subprocess.TimeoutExpired as exc:
-        raise Failed(f"inner_{name} timed out after {timeout}s") from exc
+        partial = exc.stdout or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", "replace")
+        raise Failed(f"inner_{name} timed out after {timeout}s", partial) from exc
     except OSError as exc:  # docker or the interpreter missing: cannot tell, never "nothing"
         raise Failed(f"inner_{name} could not start: {type(exc).__name__}") from exc
     lines = [ln for ln in proc.stdout.splitlines() if ln.startswith("{")]
     if proc.returncode != 0 or not lines:
         tail = (proc.stderr or "").strip().splitlines()[-3:]
-        raise Failed(f"inner_{name} rc={proc.returncode}: {' | '.join(tail) or 'no JSON answer'}")
+        raise Failed(
+            f"inner_{name} rc={proc.returncode}: {' | '.join(tail) or 'no JSON answer'}",
+            proc.stdout or "",
+        )
     try:
         return json.loads(lines[-1])
     except ValueError as exc:
@@ -469,7 +484,79 @@ HELPS = {
     "hermes_learning_ledger_last_success_timestamp_seconds": "When the ledger last ran cleanly",
     "hermes_learning_ping_configured": "1 if a Slack token and channel are visible to the ping",
     "hermes_learning_ping_last_sent_timestamp_seconds": "When the 24 h pending ping last posted",
+    "hermes_learning_auto_apply_ok": (
+        "1 if the last hourly auto-apply ran to completion, 0 if it failed (absent when it is off)"
+    ),
+    "hermes_learning_auto_apply_failing": (
+        "Pending memory writes of an auto-apply origin the agent's store refused this run (they stay"
+        " pending)"
+    ),
+    "hermes_learning_auto_apply_last_success_timestamp_seconds": (
+        "When the hourly auto-apply last ran to completion (absent when auto-apply is off)"
+    ),
 }
+
+
+def auto_apply(cfg: dict, state_dir: Path, now: float) -> dict | None:
+    """Apply pending memory writes of the configured origins (inner_apply.py), before the ledger
+    reads the pending store. None when auto-apply is off. Every run is appended to the ROOT-ONLY
+    state log `auto_apply.jsonl` (0600) with ids, origins and the store's refusal reasons; the
+    mirror and stdout get ids and counts only, because a refusal reason can quote an entry."""
+    origins = list((cfg.get("auto_apply") or {}).get("origins") or [])
+    if not origins:
+        return None
+    try:
+        got = run_inner(cfg, "apply", {"home": cfg["home"], "origins": origins}, timeout=300)
+        out = {
+            "ok": got.get("status") == "ok",
+            "applied": list(got.get("applied") or []),
+            "failed": list(got.get("failed") or []),
+            "other": int(got.get("other") or 0),
+            "error": "" if got.get("status") == "ok" else str(got.get("status")),
+        }
+    except Failed as exc:  # the ledger still runs; the failure is in the log and the metrics
+        # inner_apply prints a line per record as it completes, so a crash or a timeout part-way
+        # still tells which records it applied (they are gone from pending/ and must be counted)
+        done = []
+        for ln in exc.stdout.splitlines():
+            try:
+                rec = json.loads(ln).get("record") if ln.startswith("{") else None
+            except ValueError:
+                rec = None
+            if isinstance(rec, dict):
+                done.append(rec)
+        out = {
+            "ok": False,
+            "applied": [
+                {"id": r.get("id"), "origin": r.get("origin")} for r in done if r.get("applied")
+            ],
+            "failed": [r for r in done if not r.get("applied")],
+            "other": 0,
+            "error": str(exc),
+        }
+    log = state_dir / "auto_apply.jsonl"
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": now, "origins": origins, **out}, sort_keys=True) + "\n")
+    if out["applied"] or out["failed"]:
+        stamp = dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        agent_write(
+            cfg,
+            f"auto_apply/{stamp}.json",
+            json.dumps(
+                {
+                    "ts": stamp,
+                    "applied": out["applied"],
+                    "failed": [
+                        {"id": f.get("id"), "origin": f.get("origin")} for f in out["failed"]
+                    ],
+                },
+                indent=1,
+                sort_keys=True,
+            ),
+        )
+    return out
 
 
 def cmd_hourly(cfg: dict) -> int:
@@ -478,6 +565,17 @@ def cmd_hourly(cfg: dict) -> int:
     state = load_json(state_dir / "state.json", {})
     ledger = load_json(state_dir / "ledger.json", {})
     now = time.time()
+    auto = auto_apply(cfg, state_dir, now)
+    # Recorded BEFORE the ledger read, so a read failure below cannot lose what was applied: the
+    # ids are kept (bounded) so the next run never infers them as a human's approval, and the
+    # week's count is saved now.
+    auto_ids = [a["id"] for a in (auto or {}).get("applied", []) if a.get("id")]
+    if auto_ids:
+        wk_now = ledger.setdefault("weeks", {}).setdefault(iso_week(now), {})
+        wk_now["memory_auto_applied"] = wk_now.get("memory_auto_applied", 0) + len(auto_ids)
+        state["auto_applied_ids"] = (state.get("auto_applied_ids", []) + auto_ids)[-1000:]
+        atomic_write(state_dir / "state.json", json.dumps(state, indent=1), 0o600)
+        atomic_write(state_dir / "ledger.json", json.dumps(ledger, indent=1, sort_keys=True), 0o600)
     try:
         got = run_inner(
             cfg,
@@ -492,21 +590,28 @@ def cmd_hourly(cfg: dict) -> int:
             },
         )
     except Failed as exc:
-        atomic_write(
-            tdir / "hermes_learning.prom",
-            prom([("hermes_learning_read_ok", {}, 0)], HELPS),
-        )
+        failed_lines = [("hermes_learning_read_ok", {}, 0)]
+        if auto is not None:
+            failed_lines.append(("hermes_learning_auto_apply_ok", {}, 1 if auto.get("ok") else 0))
+        atomic_write(tdir / "hermes_learning.prom", prom(failed_lines, HELPS))
         print(json.dumps({"ok": False, "error": str(exc)}))
         return 1
 
     pending = got.get("pending", [])
     events = got.get("skill_events", [])
-    resolved = resolve_vanished(
-        state.get("pending", {}),
-        {p["id"] for p in pending},
-        set(got.get("memory_hashes", [])),
-        events,
-    )
+    # A record the auto-apply applied (this run or an earlier one whose ledger read failed) is
+    # counted as memory_auto_applied above, never inferred as a human's approval.
+    auto_seen = set(state.get("auto_applied_ids", []))
+    resolved = [
+        r
+        for r in resolve_vanished(
+            state.get("pending", {}),
+            {p["id"] for p in pending},
+            set(got.get("memory_hashes", [])),
+            events,
+        )
+        if r["id"] not in auto_seen
+    ]
     seen_gaps = set(state.get("claim_gap_sessions", []))
     new_gaps = [g for g in got.get("claim_gap_sessions", []) if g not in seen_gaps]
     ledger = update_ledger(
@@ -577,6 +682,11 @@ def cmd_hourly(cfg: dict) -> int:
     ratio = rejection_ratio(week)
     if ratio is not None:
         lines.append(("hermes_learning_rejection_ratio", {}, ratio))
+    if auto is not None:
+        lines.append(("hermes_learning_auto_apply_ok", {}, 1 if auto.get("ok") else 0))
+        lines.append(("hermes_learning_auto_apply_failing", {}, len(auto.get("failed", []))))
+        if auto.get("ok"):
+            lines.append(("hermes_learning_auto_apply_last_success_timestamp_seconds", {}, now))
     atomic_write(tdir / "hermes_learning.prom", prom(lines, HELPS))
 
     state.update(
@@ -590,6 +700,7 @@ def cmd_hourly(cfg: dict) -> int:
             "ping_last_sent": ping_sent,
             # a gap session is counted once; it can reappear only inside the 25 h window
             "claim_gap_sessions": sorted(seen_gaps.union(new_gaps))[-500:],
+            "auto_applied_ids": state.get("auto_applied_ids", [])[-1000:],
         }
     )
     atomic_write(state_dir / "state.json", json.dumps(state, indent=1), 0o600)
@@ -617,12 +728,17 @@ def cmd_hourly(cfg: dict) -> int:
                 "resolved": len(resolved),
                 "events": len(events),
                 "pinged": len(due) if ping_sent == now else 0,
+                "auto_applied": len(auto_ids),
+                "auto_apply_failed": len((auto or {}).get("failed", [])),
+                "auto_apply_error": (auto or {}).get("error", ""),
                 "ping_configured": ping_cfg,
                 "ping_error": ping_error,
             }
         )
     )
-    return 0
+    # A failed auto-apply fails the unit (after the ledger and metrics are written), so systemd
+    # shows it as well as hermes_learning_auto_apply_ok 0.
+    return 1 if auto is not None and not auto.get("ok") else 0
 
 
 PROBE_HELPS = {
@@ -805,8 +921,11 @@ def cmd_probes(cfg: dict) -> int:
 
 def cmd_consolidate(cfg: dict, proposal_file: str | None = None) -> int:
     """The inner script reads MEMORY.md, asks the aux model for a rewrite (or takes
-    --proposal-file in tests), applies the loss cap HERE, then stages the batch through the
-    approval queue. Nothing is ever written to MEMORY.md by this job."""
+    --proposal-file in tests), applies the loss cap HERE, then either stages the batch through the
+    approval queue (mode stage: nothing is written to MEMORY.md by this job) or applies it at once
+    through the agent's own store (mode apply). In apply mode a MEMORY.md that changed since the
+    proposal, or a batch the store refuses, is answered as a status; this job then writes a
+    `.refused.json` summary, logs the reason root-only, and exits 1."""
     c = cfg["consolidate"]
     got = run_inner(
         cfg,
@@ -850,18 +969,37 @@ def cmd_consolidate(cfg: dict, proposal_file: str | None = None) -> int:
         agent_write(cfg, f"consolidation/{stamp}.refused.json", json.dumps(summary, indent=1))
         print(json.dumps({"ok": False, "staged": False, **summary}))
         return 2
-    staged = run_inner(
+    mode = c.get("mode", "stage")
+    done = run_inner(
         cfg,
         "consolidate",
         {
             "home": cfg["home"],
-            "mode": "stage",
+            "mode": "apply" if mode == "apply" else "stage",
             "payload": consolidation_payload(old, proposal),
             "summary": f"consolidation: {len(old)} -> {len(proposal)} entries, "
             f"{len(dropped)} dropped ({frac:.0%}, cap {c['max_loss']:.0%})",
         },
     )
-    summary["pending_id"] = staged.get("id")
+    summary["mode"] = mode
+    if mode == "apply":
+        summary["applied"] = done.get("status") == "applied"
+        if not summary["applied"]:  # MEMORY.md moved under us, or the store refused: a failed run
+            summary["apply_status"] = str(done.get("status"))
+            # the store's reason can quote an entry: root-only state, never the mirror
+            Path(cfg["state_dir"]).mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(
+                Path(cfg["state_dir"]) / "consolidate_refusals.jsonl",
+                os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+                0o600,
+            )
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({**summary, "detail": str(done.get("detail", ""))}) + "\n")
+            agent_write(cfg, f"consolidation/{stamp}.refused.json", json.dumps(summary, indent=1))
+            print(json.dumps({"ok": False, "staged": False, **summary}))
+            return 1
+    else:
+        summary["pending_id"] = done.get("id")
     # The human-review file: the proposed MEMORY.md, in the mirror, beside its numbers.
     agent_write(
         cfg,
@@ -869,7 +1007,7 @@ def cmd_consolidate(cfg: dict, proposal_file: str | None = None) -> int:
         "\n§\n".join(p["content"] for p in proposal) + "\n",
     )
     agent_write(cfg, f"consolidation/{stamp}.json", json.dumps(summary, indent=1))
-    print(json.dumps({"ok": True, "staged": True, **summary}))
+    print(json.dumps({"ok": True, "staged": mode != "apply", **summary}))
     return 0
 
 

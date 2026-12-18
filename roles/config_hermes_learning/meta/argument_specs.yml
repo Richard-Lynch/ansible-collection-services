@@ -179,6 +179,35 @@ argument_specs:
         type: int
         required: false
         default: 8
+      hermes_learning_consolidate_mode:
+        description:
+          - What the weekly consolidation does with a proposal inside the loss cap. stage writes
+          - ONE pending memory batch for a human to approve or reject. apply replays the same
+          - batch at once through the agent's own memory store (the code path a memory approval
+          - uses), so no human is asked; the loss cap is still enforced first, on the host, and a
+          - MEMORY.md that changed since the proposal is still refused.
+        type: str
+        required: false
+        default: stage
+        choices:
+          - stage
+          - apply
+      hermes_learning_auto_apply_origins:
+        description:
+          - "Pending MEMORY writes the hourly job applies without a human, by the record's origin:"
+          - background_review (what the agent's own review fork staged) and consolidation (what
+          - this role's weekly job staged). Each is replayed through the agent's own memory store,
+          - as an approval would, and its pending record removed only when the store applied it;
+          - one the store refuses (a pinned entry that changed) is left pending and counted.
+          - Records of any other origin, and every skill record, are never touched. Empty (the
+          - default) applies nothing.
+        type: list
+        required: false
+        default: []
+        choices:
+          - background_review
+          - consolidation
+        elements: str
       hermes_learning_ping_age_s:
         description:
           - A pending write older than this pings Slack (24 h by default).

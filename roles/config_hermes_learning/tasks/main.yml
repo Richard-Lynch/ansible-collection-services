@@ -100,6 +100,7 @@
     - inner_probes.py
     - inner_ping.py
     - inner_consolidate.py
+    - inner_apply.py
     - inner_recall.py
     - confined_io.py # hermes_learning.py imports it (the confined-write module, vendored)
 

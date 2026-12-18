@@ -14,7 +14,7 @@ _hl_jobs:
     timeout: "{{ (hermes_learning_probe_timeout_s | int) * (hermes_learning_probes | length) + 120 }}"
   - name: consolidate
     cmd: consolidate
-    description: the weekly MEMORY.md consolidation proposal (staged, never written)
+    description: the weekly MEMORY.md consolidation (staged for approval, or applied when hermes_learning_consolidate_mode is apply)
     oncalendar: "{{ hermes_learning_consolidate_oncalendar }}"
     timeout: 600
 
@@ -25,3 +25,4 @@ _hl_learning_dirs:
   - "{{ hermes_learning_host_home }}/{{ hermes_learning_dir }}/ledger"
   - "{{ hermes_learning_host_home }}/{{ hermes_learning_dir }}/probes"
   - "{{ hermes_learning_host_home }}/{{ hermes_learning_dir }}/consolidation"
+  - "{{ hermes_learning_host_home }}/{{ hermes_learning_dir }}/auto_apply"
