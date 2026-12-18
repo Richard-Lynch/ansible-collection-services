@@ -17,6 +17,8 @@ roles/config_hermes_learning/files/hermes_learning.py pylint:disallowed-name
 roles/config_hermes_learning/files/hermes_learning.py pylint:nested-min-max
 roles/config_hermes_learning/files/hermes_learning.py pylint:subprocess-run-check
 roles/config_hermes_learning/files/hermes_learning.py shebang
+roles/config_hermes_learning/files/inner_apply.py pylint:unused-import
+roles/config_hermes_learning/files/inner_consolidate.py pylint:unused-import
 roles/config_hermes_learning/files/inner_recall.py pylint:unused-import
 roles/config_hermes_learning/tests/test_confinement.py shebang
 roles/config_hermes_learning/tests/test_hermes_learning.py pylint:disallowed-name
