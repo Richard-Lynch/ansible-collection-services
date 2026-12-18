@@ -9,6 +9,13 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.12.0] — 2026-12-18
+
+### Added
+
+- `config_hermes_learning`: `hermes_learning_consolidate_mode` (`stage`, the default, or `apply`). In `apply` the weekly consolidation, once inside the loss cap, is applied at once through Hermes's own memory store (`apply_memory_pending` on a fresh `load_on_disk_store()`, the calls a memory approval makes) instead of staged for approval. Every removal stays pinned to its entry; a `MEMORY.md` that changed since the proposal, or a batch the store refuses, fails the run and applies nothing.
+- `config_hermes_learning`: `hermes_learning_auto_apply_origins` (default `[]`; allowed `background_review`, `consolidation`). The hourly job first replays each pending MEMORY record of those origins through the same store call and removes the record only when it applied. Other origins and every skill record are never touched; a refused record stays pending. New metrics `hermes_learning_auto_apply_ok` (a failed run also fails the `hourly` unit), `hermes_learning_auto_apply_failing` and `hermes_learning_auto_apply_last_success_timestamp_seconds`, a root-only log `auto_apply.jsonl`, the mirror copy `learning/auto_apply/<ts>.json` (ids and origins only) and the ledger count `memory_auto_applied`.
+
 ## [2.11.0] — 2026-12-18
 
 ### Changed

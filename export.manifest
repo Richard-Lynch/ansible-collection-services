@@ -105,6 +105,7 @@ roles/config_hermes_learning/README.md
 roles/config_hermes_learning/defaults/main.yml
 roles/config_hermes_learning/files/confined_io.py
 roles/config_hermes_learning/files/hermes_learning.py
+roles/config_hermes_learning/files/inner_apply.py
 roles/config_hermes_learning/files/inner_consolidate.py
 roles/config_hermes_learning/files/inner_ledger.py
 roles/config_hermes_learning/files/inner_ping.py

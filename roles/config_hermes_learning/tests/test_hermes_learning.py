@@ -345,6 +345,373 @@ class EndToEnd(unittest.TestCase):
         self.assertFalse((self.home / "pending").exists())
 
 
+# A stand-in for the two Hermes modules inner_apply.py and `inner_consolidate.py apply` import, with
+# the contract upstream's have at v1.0.2: apply_memory_pending replays a staged payload against
+# MEMORY.md and refuses a remove/patch whose pinned `matched_entry` is not a current entry;
+# discard_pending removes the record file. The scripts run with this tree as their working
+# directory, as they run from the image's own source tree in the container.
+FAKE_WRITE_APPROVAL = """
+import json, os
+from pathlib import Path
+MEMORY = "memory"
+def _dir(sub):
+    return Path(os.environ["HERMES_HOME"]) / "pending" / sub
+def list_pending(sub):
+    d = _dir(sub)
+    recs = [json.loads(p.read_text()) for p in d.glob("*.json")] if d.is_dir() else []
+    return sorted(recs, key=lambda r: r.get("created_at", 0))
+def discard_pending(sub, pid):
+    p = _dir(sub) / f"{pid}.json"
+    if p.exists():
+        p.unlink()
+        return True
+    return False
+"""
+FAKE_MEMORY_TOOL = """
+import os
+from pathlib import Path
+DELIM = "\\n§\\n"
+class Store:
+    def __init__(self):
+        self.path = Path(os.environ["HERMES_HOME"]) / "memories" / "MEMORY.md"
+        text = self.path.read_text() if self.path.exists() else ""
+        self.entries = [e for e in text.split(DELIM) if e.strip()]
+def load_on_disk_store():
+    return Store()
+def apply_memory_pending(payload, store):
+    ops = payload.get("operations") if payload.get("action") == "batch" else [payload]
+    entries = list(store.entries)
+    for op in ops:
+        if op["action"] in ("remove", "patch"):
+            if op.get("matched_entry") not in entries:
+                return {"success": False, "error": "no entry matches the pinned entry"}
+            i = entries.index(op["matched_entry"])
+            if op["action"] == "remove":
+                entries.pop(i)
+            else:
+                entries[i] = entries[i].replace(op["old_text"], op["content"])
+        elif op["action"] == "add":
+            entries.append(op["content"])
+        else:
+            return {"success": False, "error": "unknown action"}
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.path.write_text(DELIM.join(entries))
+    return {"success": True}
+"""
+
+
+def fake_hermes_tree(root: Path) -> Path:
+    tree = root / "hermes-src"
+    for pkg, name, body in (
+        ("approval", "write_approval.py", FAKE_WRITE_APPROVAL),
+        ("tools", "memory_tool.py", FAKE_MEMORY_TOOL),
+    ):
+        (tree / pkg).mkdir(parents=True)
+        (tree / pkg / "__init__.py").write_text("")
+        (tree / pkg / name).write_text(body)
+    return tree
+
+
+def stage_from(home: Path, sub: str, pid: str, origin: str, payload: dict, created_at=1.0):
+    stage(home, sub, pid, created_at, payload)
+    p = home / "pending" / sub / f"{pid}.json"
+    rec = json.loads(p.read_text())
+    rec["origin"] = origin
+    p.write_text(json.dumps(rec))
+
+
+class AutoApply(unittest.TestCase):
+    """The unattended memory paths: consolidation mode apply, and the hourly auto-apply."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        (self.home / "memories").mkdir(parents=True)
+        (self.home / "skills").mkdir(parents=True)
+        self.tree = fake_hermes_tree(self.root)
+        self.mem = self.home / "memories" / "MEMORY.md"
+        self.mem.write_text(DELIM.join(["alpha", "beta", "gamma"]))
+
+    def cfg(self, origins=(), mode="stage"):
+        cfg = make_cfg(
+            self.root,
+            local_workdir=str(self.tree),
+            auto_apply={"origins": list(origins)},
+        )
+        cfg["consolidate"]["mode"] = mode
+        (self.root / "cfg.json").write_text(json.dumps(cfg))
+        return cfg
+
+    def hourly(self) -> int:
+        return hl.main(["--config", str(self.root / "cfg.json"), "hourly"])
+
+    def entries(self):
+        return [e for e in self.mem.read_text().split(DELIM) if e.strip()]
+
+    def pending_ids(self, sub="memory"):
+        d = self.home / "pending" / sub
+        return sorted(p.stem for p in d.glob("*.json")) if d.is_dir() else []
+
+    def test_applies_only_the_named_origins(self):
+        remove_beta = {
+            "action": "batch",
+            "target": "memory",
+            "operations": [{"action": "remove", "old_text": "beta", "matched_entry": "beta"}],
+        }
+        stage_from(self.home, "memory", "bg1", "background_review", remove_beta)
+        stage_from(
+            self.home,
+            "memory",
+            "co1",
+            "consolidation",
+            {"action": "add", "target": "memory", "content": "delta"},
+            created_at=2.0,
+        )
+        # must NOT be applied: another origin, and a skill record of an allowed origin
+        stage_from(
+            self.home,
+            "memory",
+            "fg1",
+            "foreground",
+            {"action": "add", "target": "memory", "content": "SHOULD-NOT-APPEAR"},
+        )
+        stage_from(self.home, "skills", "sk1", "background_review", {"action": "patch"})
+        # refused by the store (its pinned entry is gone): stays pending, counted as failing
+        stage_from(
+            self.home,
+            "memory",
+            "bg2",
+            "background_review",
+            {
+                "action": "remove",
+                "target": "memory",
+                "old_text": "zz",
+                "matched_entry": "zz",
+            },
+        )
+        cfg = self.cfg(origins=["background_review", "consolidation"])
+        self.assertEqual(self.hourly(), 0)
+        self.assertEqual(self.entries(), ["alpha", "gamma", "delta"])
+        self.assertEqual(self.pending_ids(), ["bg2", "fg1"])
+        self.assertEqual(self.pending_ids("skills"), ["sk1"])
+        p = Path(cfg["textfile_dir"]) / "hermes_learning.prom"
+        self.assertEqual(prom_value(p, "hermes_learning_auto_apply_ok"), 1)
+        self.assertEqual(prom_value(p, "hermes_learning_auto_apply_failing"), 1)
+        self.assertIsNotNone(
+            prom_value(p, "hermes_learning_auto_apply_last_success_timestamp_seconds")
+        )
+        self.assertEqual(prom_value(p, "hermes_learning_pending", 'subsystem="memory"'), 2)
+        led = json.loads((Path(cfg["state_dir"]) / "ledger.json").read_text())
+        wk = led["weeks"][hl.iso_week(time.time())]
+        self.assertEqual(wk.get("memory_auto_applied"), 2)
+        # the log is root-only and carries the refusal; the mirror copy carries ids only
+        log = Path(cfg["state_dir"]) / "auto_apply.jsonl"
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertIn("pinned entry", log.read_text())
+        mirror = next((self.home / "learning" / "auto_apply").glob("*.json")).read_text()
+        self.assertIn("bg1", mirror)
+        self.assertNotIn("pinned entry", mirror)
+        self.assertNotIn("beta", mirror)
+        # a second run applies nothing new and keeps the refused record
+        self.assertEqual(self.hourly(), 0)
+        self.assertEqual(self.entries(), ["alpha", "gamma", "delta"])
+        self.assertEqual(self.pending_ids(), ["bg2", "fg1"])
+
+    def test_off_by_default_touches_nothing(self):
+        stage_from(
+            self.home,
+            "memory",
+            "bg1",
+            "background_review",
+            {"action": "add", "target": "memory", "content": "delta"},
+        )
+        cfg = self.cfg()
+        self.assertEqual(self.hourly(), 0)
+        self.assertEqual(self.pending_ids(), ["bg1"])
+        self.assertEqual(self.entries(), ["alpha", "beta", "gamma"])
+        p = Path(cfg["textfile_dir"]) / "hermes_learning.prom"
+        self.assertIsNone(prom_value(p, "hermes_learning_auto_apply_failing"))
+        self.assertIsNone(prom_value(p, "hermes_learning_auto_apply_ok"))
+        self.assertFalse((Path(cfg["state_dir"]) / "auto_apply.jsonl").exists())
+
+    def test_an_unknown_origin_is_refused_and_applies_nothing(self):
+        stage_from(
+            self.home,
+            "memory",
+            "fg1",
+            "foreground",
+            {"action": "add", "target": "memory", "content": "SHOULD-NOT-APPEAR"},
+        )
+        # even mixed with an allowed origin: the whole run is refused, nothing is applied
+        cfg = self.cfg(origins=["background_review", "foreground"])
+        # the ledger still runs and writes its metrics, but the unit FAILS: never a quiet green
+        self.assertEqual(self.hourly(), 1)
+        self.assertEqual(self.pending_ids(), ["fg1"])
+        self.assertEqual(self.entries(), ["alpha", "beta", "gamma"])
+        p = Path(cfg["textfile_dir"]) / "hermes_learning.prom"
+        self.assertEqual(prom_value(p, "hermes_learning_read_ok"), 1)
+        self.assertEqual(prom_value(p, "hermes_learning_auto_apply_ok"), 0)
+        self.assertIsNone(
+            prom_value(p, "hermes_learning_auto_apply_last_success_timestamp_seconds")
+        )
+        self.assertIn("bad-origins", (Path(cfg["state_dir"]) / "auto_apply.jsonl").read_text())
+
+    def test_a_record_with_no_origin_or_a_foreign_subsystem_is_left(self):
+        stage_from(
+            self.home,
+            "memory",
+            "x1",
+            "background_review",
+            {"action": "add", "target": "memory", "content": "SHOULD-NOT-APPEAR"},
+        )
+        p = self.home / "pending" / "memory" / "x1.json"
+        rec = json.loads(p.read_text())
+        del rec["origin"]
+        p.write_text(json.dumps(rec))
+        stage_from(
+            self.home,
+            "memory",
+            "x2",
+            "background_review",
+            {"action": "add", "target": "memory", "content": "SHOULD-NOT-APPEAR"},
+        )
+        p2 = self.home / "pending" / "memory" / "x2.json"
+        rec = json.loads(p2.read_text())
+        rec["subsystem"] = "skills"
+        p2.write_text(json.dumps(rec))
+        self.cfg(origins=["background_review", "consolidation"])
+        self.assertEqual(self.hourly(), 0)
+        self.assertEqual(self.pending_ids(), ["x1", "x2"])
+        self.assertEqual(self.entries(), ["alpha", "beta", "gamma"])
+
+    def test_a_run_that_dies_part_way_still_counts_what_it_applied(self):
+        stage_from(
+            self.home,
+            "memory",
+            "bg1",
+            "background_review",
+            {"action": "add", "target": "memory", "content": "delta"},
+        )
+        # the second "record" is not a mapping: inner_apply crashes after applying bg1
+        wa = self.tree / "approval" / "write_approval.py"
+        wa.write_text(
+            FAKE_WRITE_APPROVAL
+            + "\n_real = list_pending\n"
+            + "def list_pending(sub):\n"
+            + "    return _real(sub) + ['not-a-record']\n"
+        )
+        cfg = self.cfg(origins=["background_review"])
+        self.assertEqual(self.hourly(), 1)
+        self.assertEqual(self.entries(), ["alpha", "beta", "gamma", "delta"])
+        self.assertEqual(self.pending_ids(), [])
+        p = Path(cfg["textfile_dir"]) / "hermes_learning.prom"
+        self.assertEqual(prom_value(p, "hermes_learning_auto_apply_ok"), 0)
+        led = json.loads((Path(cfg["state_dir"]) / "ledger.json").read_text())
+        wk = led["weeks"][hl.iso_week(time.time())]
+        self.assertEqual(wk.get("memory_auto_applied"), 1)
+        mirror = next((self.home / "learning" / "auto_apply").glob("*.json")).read_text()
+        self.assertIn("bg1", mirror)
+
+    def test_an_applied_record_is_never_inferred_as_a_human_approval(self):
+        stage_from(
+            self.home,
+            "memory",
+            "bg1",
+            "background_review",
+            {"action": "add", "target": "memory", "content": "delta"},
+        )
+        cfg = self.cfg()  # off: the first run sees bg1 pending
+        self.assertEqual(self.hourly(), 0)
+        cfg = self.cfg(origins=["background_review"])
+        self.assertEqual(self.hourly(), 0)
+        self.assertEqual(self.pending_ids(), [])
+        led = json.loads((Path(cfg["state_dir"]) / "ledger.json").read_text())
+        wk = led["weeks"][hl.iso_week(time.time())]
+        self.assertEqual(wk.get("memory_auto_applied"), 1)
+        self.assertIsNone(wk.get("memory_approved_inferred"))
+        self.assertIsNone(wk.get("memory_rejected_inferred"))
+
+    def _proposal(self) -> list[str]:
+        self.mem.write_text(DELIM.join(f"entry {i}" for i in range(8)))
+        prop = self.root / "prop.json"
+        prop.write_text(
+            json.dumps(
+                [
+                    {"content": "merged 0-3", "sources": [0, 1, 2, 3]},
+                    {"content": "merged 4-5", "sources": [4, 5]},
+                ]
+            )
+        )  # 2 of 8 dropped = 25 %: at the cap
+        return [
+            "--config",
+            str(self.root / "cfg.json"),
+            "consolidate",
+            "--proposal-file",
+            str(prop),
+        ]
+
+    def test_consolidate_apply_writes_memory_with_no_pending_record(self):
+        args = self._proposal()
+        self.cfg(mode="apply")
+        self.assertEqual(hl.main(args), 0)
+        self.assertEqual(self.entries(), ["merged 0-3", "merged 4-5"])
+        self.assertEqual(self.pending_ids(), [])
+        summary = json.loads(
+            next(
+                p
+                for p in (self.home / "learning" / "consolidation").glob("*.json")
+                if not p.name.endswith(".refused.json")
+            ).read_text()
+        )
+        self.assertEqual((summary["mode"], summary["applied"]), ("apply", True))
+
+    def test_consolidate_apply_still_refuses_over_the_cap(self):
+        self.mem.write_text(DELIM.join(f"entry {i}" for i in range(8)))
+        prop = self.root / "prop.json"
+        prop.write_text(json.dumps([{"content": "keep 0-4", "sources": [0, 1, 2, 3, 4]}]))  # 3/8
+        self.cfg(mode="apply")
+        before = self.mem.read_bytes()
+        args = [
+            "--config",
+            str(self.root / "cfg.json"),
+            "consolidate",
+            "--proposal-file",
+            str(prop),
+        ]
+        self.assertEqual(hl.main(args), 2)
+        self.assertEqual(self.mem.read_bytes(), before)
+
+    def test_consolidate_apply_refused_by_the_store_fails_loudly(self):
+        args = self._proposal()
+        self.cfg(mode="apply")
+        # a store that refuses every write: the run must fail, never report success
+        (self.tree / "tools" / "memory_tool.py").write_text(
+            FAKE_MEMORY_TOOL
+            + "\ndef apply_memory_pending(payload, store):\n"
+            + "    return {'success': False, 'error': 'refused'}\n"
+        )
+        before = self.mem.read_bytes()
+        self.assertEqual(hl.main(args), 1)
+        self.assertEqual(self.mem.read_bytes(), before)
+        # the reason is kept root-only; the mirror gets the numbers and the status only
+        cfg = json.loads((self.root / "cfg.json").read_text())
+        log = Path(cfg["state_dir"]) / "consolidate_refusals.jsonl"
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertIn("refused", log.read_text())
+        refused = next((self.home / "learning" / "consolidation").glob("*.refused.json"))
+        self.assertEqual(json.loads(refused.read_text())["apply_status"], "apply-refused")
+
+    def test_consolidate_default_mode_still_stages(self):
+        args = self._proposal()
+        self.cfg()
+        before = self.mem.read_bytes()
+        self.assertEqual(hl.main(args), 0)
+        self.assertEqual(len(self.pending_ids()), 1)
+        self.assertEqual(self.mem.read_bytes(), before)
+
+
 class FakeRuns(http.server.BaseHTTPRequestHandler):
     """The agent's /v1/runs and /api/sessions, as far as the probe runner uses them.
 
@@ -492,7 +859,10 @@ class Probes(unittest.TestCase):
     def test_a_break_masked_by_a_recovery_is_still_a_regression(self):
         # MUST FLAG: one probe recovers while another breaks, so the ratio is
         # unchanged and a ratio-based check reports nothing.
-        FakeRuns.answers = {"17*23?": "no idea", "canary?": "The canary word is heliotrope."}
+        FakeRuns.answers = {
+            "17*23?": "no idea",
+            "canary?": "The canary word is heliotrope.",
+        }
         first = self._probe_json()
         self.assertEqual(first["failed"], ["p-math"])
         FakeRuns.answers = {"17*23?": "391", "canary?": "The canary word is marigold."}
@@ -501,7 +871,10 @@ class Probes(unittest.TestCase):
         self.assertTrue(second["regressed"])
         self.assertEqual(second["newly_failed"], ["p-skill"])
         # Near-miss: a pure improvement is not a regression.
-        FakeRuns.answers = {"17*23?": "391", "canary?": "The canary word is heliotrope."}
+        FakeRuns.answers = {
+            "17*23?": "391",
+            "canary?": "The canary word is heliotrope.",
+        }
         third = self._probe_json()
         self.assertFalse(third["regressed"])
         self.assertEqual(third["newly_failed"], [])
@@ -514,7 +887,10 @@ class Probes(unittest.TestCase):
         self.assertEqual(prom_value(p, "hermes_probe_passed"), 0)
 
     def test_each_probe_runs_in_its_own_hidden_session(self):
-        FakeRuns.answers = {"17*23?": "391", "canary?": "The canary word is heliotrope."}
+        FakeRuns.answers = {
+            "17*23?": "391",
+            "canary?": "The canary word is heliotrope.",
+        }
         p = self.run_probes()
         self.assertEqual(prom_value(p, "hermes_probe_pass_ratio"), 1)
         self.assertEqual(prom_value(p, "hermes_probe_sessions", 'state="hidden"'), 2)
@@ -532,7 +908,10 @@ class Probes(unittest.TestCase):
     def test_a_hide_that_does_not_stick_is_reported_visible(self):
         # MUST FLAG: the agent accepts the PATCH but the flag is not stored; the read-back sees it.
         FakeRuns.sessions_api = "ignores_hidden"
-        FakeRuns.answers = {"17*23?": "391", "canary?": "The canary word is heliotrope."}
+        FakeRuns.answers = {
+            "17*23?": "391",
+            "canary?": "The canary word is heliotrope.",
+        }
         p = self.run_probes()
         self.assertEqual(prom_value(p, "hermes_probe_pass_ratio"), 1)
         self.assertEqual(prom_value(p, "hermes_probe_sessions", 'state="visible"'), 2)
@@ -542,7 +921,10 @@ class Probes(unittest.TestCase):
         # The measurement comes first: without the sessions API the probes still run and are
         # judged, and their sessions are reported as unknown, never as hidden.
         FakeRuns.sessions_api = "absent"
-        FakeRuns.answers = {"17*23?": "391", "canary?": "The canary word is heliotrope."}
+        FakeRuns.answers = {
+            "17*23?": "391",
+            "canary?": "The canary word is heliotrope.",
+        }
         p = self.run_probes()
         self.assertEqual(prom_value(p, "hermes_probe_pass_ratio"), 1)
         self.assertEqual(prom_value(p, "hermes_probe_sessions", 'state="unknown"'), 2)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Runs INSIDE the Hermes container as the agent's uid. Two modes:
+# Runs INSIDE the Hermes container as the agent's uid. Three modes:
 #
 #   propose  read MEMORY.md, ask the aux model (through the configured gateway, with the agent's own
 #            gateway key from the container env) for a consolidated rewrite in which every new entry
@@ -7,6 +7,10 @@
 #   stage    write ONE pending memory record (tools/write_approval.py's file format at v0.22.5) that
 #            the user approves or rejects with /memory approve|reject <id>. MEMORY.md itself is
 #            never touched here: the approval replays the batch through Hermes's own store.
+#   apply    replay the same batch AT ONCE through Hermes's own store (tools.memory_tool
+#            apply_memory_pending on a fresh load_on_disk_store(), the calls a memory approval makes),
+#            for a caller that has chosen to let the agent consolidate its own memory unattended.
+#            The same pin check as stage runs first, and every removal is pinned to its entry.
 #
 # The loss cap is applied on the HOST between the two modes (hermes_learning.py loss_check), so a
 # model that drops facts cannot stage its own rewrite.
@@ -125,6 +129,35 @@ elif mode == "stage":
         json.dump(record, fh)
     os.replace(tmp, pending_dir / f"{pid}.json")
     print(json.dumps({"status": "staged", "id": pid}))
+elif mode == "apply":
+    payload = args["payload"]
+    pinned = [
+        op["matched_entry"] for op in payload.get("operations", []) if op.get("action") == "remove"
+    ]
+    if pinned != entries():
+        # exit 0: the host reads the status and fails the run itself, with the reason
+        print(
+            json.dumps(
+                {"status": "memory-changed", "detail": "MEMORY.md changed since the proposal"}
+            )
+        )
+        sys.exit(0)
+    os.environ["HERMES_HOME"] = str(home)
+    sys.path.insert(0, os.getcwd())
+    try:  # as every Hermes entry point does; absent in a unit-test fixture tree
+        import hermes_bootstrap  # noqa: F401
+    except ModuleNotFoundError as exc:
+        if exc.name != "hermes_bootstrap":
+            raise
+    from tools.memory_tool import apply_memory_pending, load_on_disk_store
+
+    result = apply_memory_pending(payload, load_on_disk_store())
+    if not result.get("success"):
+        print(
+            json.dumps({"status": "apply-refused", "detail": str(result.get("error") or "")[:200]})
+        )
+        sys.exit(0)
+    print(json.dumps({"status": "applied"}))
 else:
     print(json.dumps({"status": "bad-mode"}))
     sys.exit(2)

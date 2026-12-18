@@ -27,7 +27,7 @@ own writes are.
 Root's own state (the weekly ledger, probe history, ping de-duplication) lives
 in `state_dir` (`/var/lib/hermes-learning`, 0700) and the metrics in the
 textfile directory: both root-owned. The **mirror copies**
-(`<state root>/learning/{ledger,probes,consolidation}/`) are the only writes
+(`<state root>/learning/{ledger,probes,consolidation,auto_apply}/`) are the only writes
 into the agent's tree, and that tree is writable by the agent, so a symlink it
 plants there must never redirect a root write. So `agent_write` forks a child
 that drops to the agent's uid/gid (`setgroups([])`, `setresgid`, `setresuid`)
@@ -42,12 +42,51 @@ from the agent's tree: every read is the inner scripts, as the agent.
 
 | job           | timer     | what it does                                                                                                                                                                                                                                                                                                                                                   | writes                                                                                       |
 | ------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `hourly`      | hourly    | pending approvals (`pending/{memory,skills}/*.json`) with ages; skill events from `skills/.curator_ledger.jsonl`; approved/rejected **inferred** for writes that vanished (Hermes keeps no record of which); the weak-model guard (assistant "I saved that" with no `memory`/`fact_store`/`skill_manage` call in the session); the **24 h Slack ping**         | `hermes_learning.prom`, root-only state, `learning/ledger/<week>.json` (counts and ids only) |
+| `hourly`      | hourly    | pending approvals (`pending/{memory,skills}/*.json`) with ages; skill events from `skills/.curator_ledger.jsonl`; approved/rejected **inferred** for writes that vanished (Hermes keeps no record of which); the weak-model guard (assistant "I saved that" with no `memory`/`fact_store`/`skill_manage` call in the session); the **24 h Slack ping**; first, when enabled, the memory auto-apply (below) | `hermes_learning.prom`, root-only state (and `auto_apply.jsonl`), `learning/ledger/<week>.json` (counts and ids only), `learning/auto_apply/<ts>.json` |
 | `probes`      | 03:30     | the fixed probe set through `/v1/runs` on `hermes_learning_probe_model`; judged on the host, so an expected answer never enters the container; a probe that passed last run and fails now is posted to Slack with what is pending                                                                                                                              | `hermes_probe.prom`, probe history, `learning/probes/latest.json`                            |
-| `consolidate` | Sun 04:00 | one `hermes_learning_consolidate_model` request proposes a `MEMORY.md` rewrite in which every new entry cites the prior entries it carries; **refused when more than `hermes_learning_consolidate_max_loss` (25 %) of prior entries are uncited**; otherwise staged as ONE pending memory batch that `/memory approve <id>` replays through Hermes's own store | a pending record, `learning/consolidation/<ts>.{json,proposed.md}`                           |
+| `consolidate` | Sun 04:00 | one `hermes_learning_consolidate_model` request proposes a `MEMORY.md` rewrite in which every new entry cites the prior entries it carries; **refused when more than `hermes_learning_consolidate_max_loss` (25 %) of prior entries are uncited**; otherwise staged as ONE pending memory batch that `/memory approve <id>` replays through Hermes's own store, or (`hermes_learning_consolidate_mode: apply`) that batch applied at once through the same store | a pending record or the applied `MEMORY.md`, `learning/consolidation/<ts>.{json,proposed.md}` |
 
 `hermes_learning.py recall <phase>` (a cold recall test against a scratch store)
 and `init-store` are driven by the caller's plays, not timers.
+
+### Memory writes the agent applies itself
+
+Two options let a caller take the human out of the agent's own memory upkeep;
+both are off by default, and neither touches skills.
+
+- `hermes_learning_consolidate_mode: apply`: the weekly proposal, once inside
+  the loss cap, is applied at once instead of staged. The batch is the same one
+  stage writes (every removal pinned to its entry by `matched_entry`), replayed
+  by `tools.memory_tool.apply_memory_pending` on a fresh `load_on_disk_store()`,
+  the calls a `/memory approve` makes. A `MEMORY.md` that changed since the
+  proposal, or a batch the store refuses, fails the run (exit 1) and writes
+  `learning/consolidation/<ts>.refused.json`; nothing is applied.
+- `hermes_learning_auto_apply_origins`: at the start of each `hourly` run,
+  `inner_apply.py` replays every pending MEMORY record whose `origin` is in the
+  list, oldest first, through the same call, and removes the record only when
+  the store applied it. Only `background_review` (the agent's own review fork:
+  Hermes stages its unattended removals and replacements whatever its
+  `memory.write_approval` says) and `consolidation` (this role's job) are
+  accepted; an unknown origin refuses the whole run, so a typo applies nothing.
+  A record the store refuses (its pinned entry has changed) stays pending and is
+  counted in `hermes_learning_auto_apply_failing`. A run that cannot complete
+  (an unknown origin, a crash, a timeout) writes `hermes_learning_auto_apply_ok 0`
+  and fails the `hourly` unit after the ledger has run; the records it applied
+  before stopping are still counted, because the inner script reports each one
+  as it completes. Each run is appended to the
+  root-only `state_dir/auto_apply.jsonl` (ids, origins and the store's refusal
+  reasons) and, when anything was applied or refused, to
+  `learning/auto_apply/<ts>.json` (ids and origins only), and the week's ledger
+  counts `memory_auto_applied` (never as an inferred human approval).
+
+Trust: a record's `origin` is written by the agent, in a directory the agent can
+write, so the origin filter separates Hermes's own flows, not the agent from
+itself. That grants nothing new: the agent can already write `MEMORY.md`
+through its memory tool, and every replay still goes through the store's own
+checks. In apply mode the consolidation still writes the proposed `MEMORY.md`
+to `learning/consolidation/<ts>.proposed.md` in the mirror, as stage mode does;
+the store's refusal reasons go only to the root-only `state_dir`
+(`auto_apply.jsonl`, `consolidate_refusals.jsonl`).
 
 A run that cannot read the agent (container down, wrong home, docker missing)
 writes `hermes_learning_read_ok 0` / `hermes_probe_read_ok 0` and exits
@@ -107,8 +146,9 @@ the gateway URL and key env-var name for consolidation, and the two model names.
 
 ## What it does not do
 
-- It never writes `MEMORY.md` or any skill: consolidation only stages a pending
-  batch for approval.
+- It never writes a skill, and it writes `MEMORY.md` only through Hermes's own
+  memory store and only when the caller opts in (see "Memory writes the agent
+  applies itself"); by default consolidation only stages a pending batch.
 - It does not deploy or configure the agent itself (`service_hermes` does), and
   it does not back up the agent's state (`config_agent_state` does; add
   `learning/` to its mirror paths to have the ledger and probe summaries
@@ -120,7 +160,12 @@ the gateway URL and key env-var name for consolidation, and the two model names.
 - `tests/test_hermes_learning.py` (stdlib): the loss cap at and over 25 %, the
   24 h ping and its repeat window, probe judging, recall@5, approval inference,
   the cannot-tell paths, and the inner scripts run for real against a fixture
-  home and a fake `/v1/runs` (a broken skill lowers the pass rate).
+  home and a fake `/v1/runs` (a broken skill lowers the pass rate). The
+  unattended paths run against a stand-in for Hermes's `approval` and
+  `tools.memory_tool` modules: only the named origins are applied, a foreign
+  origin and a skill record are left, a refused record stays pending, an unknown
+  origin applies nothing, and consolidation in apply mode still refuses over the
+  cap and fails when the store refuses.
 - `tests/test_confinement.py` (stdlib): a symlinked `learning/`,
   `learning/ledger`, `probes` or `consolidation` directory, or a symlinked file
   name, must change nothing outside the tree (hourly and consolidate end to end
