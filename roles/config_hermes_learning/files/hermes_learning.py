@@ -634,7 +634,20 @@ PROBE_HELPS = {
     "hermes_probe_tokens": "Tokens the last run used, summed over probes (0 when unreported)",
     "hermes_probe_tool_calls": "Tool calls the last run made, summed over probes",
     "hermes_probe_run_last_success_timestamp_seconds": "When a probe run last completed",
+    "hermes_probe_sessions": (
+        "Probe sessions at the last run by state: hidden from the session list, visible, or "
+        "unknown (the session could not be read back)"
+    ),
 }
+
+
+def session_states(results: list[dict]) -> dict[str, int]:
+    """Count the probe sessions the last run left hidden, visible, or unknown."""
+    states = {"hidden": 0, "visible": 0, "unknown": 0}
+    for r in results:
+        h = r.get("hidden")
+        states["hidden" if h is True else "visible" if h is False else "unknown"] += 1
+    return states
 
 
 def cmd_probes(cfg: dict) -> int:
@@ -681,8 +694,10 @@ def cmd_probes(cfg: dict) -> int:
                 "tokens": r.get("tokens", 0),
                 "tool_calls": len(r.get("tools", [])),
                 "seconds": r.get("seconds", 0),
+                "hidden": r.get("hidden"),
             }
         )
+    sessions = session_states(results)
     passed = sum(1 for r in results if r["pass"])
     total = len(probes)
     ratio = passed / total if total else 0.0
@@ -695,6 +710,7 @@ def cmd_probes(cfg: dict) -> int:
         ("hermes_probe_tool_calls", {}, sum(r["tool_calls"] for r in results)),
         ("hermes_probe_run_last_success_timestamp_seconds", {}, now),
     ]
+    lines += [("hermes_probe_sessions", {"state": k}, v) for k, v in sorted(sessions.items())]
     lines += [("hermes_probe_result", {"probe": r["id"]}, 1 if r["pass"] else 0) for r in results]
     atomic_write(tdir / "hermes_probe.prom", prom(lines, PROBE_HELPS))
 
@@ -710,6 +726,7 @@ def cmd_probes(cfg: dict) -> int:
         "ratio": ratio,
         "failed": [r["id"] for r in results if not r["pass"]],
         "reasons": {r["id"]: r["reason"] for r in results if not r["pass"]},
+        "sessions": sessions,
     }
     state_dir.mkdir(parents=True, exist_ok=True)
     with history.open("a", encoding="utf-8") as fh:
@@ -776,6 +793,7 @@ def cmd_probes(cfg: dict) -> int:
                 "failed": run["failed"],
                 "regressed": regressed,
                 "newly_failed": newly_failed,
+                "sessions": sessions,
                 "note": note,
             }
         )

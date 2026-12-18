@@ -53,6 +53,22 @@ A run that cannot read the agent (container down, wrong home, docker missing)
 writes `hermes_learning_read_ok 0` / `hermes_probe_read_ok 0` and exits
 non-zero. It never writes zeros that read as "nothing pending".
 
+### Probe sessions are hidden
+
+The probes measure the profile the owner talks to, so they run there, and every
+run is a session in that profile. Each probe runs in a session the runner
+creates first (`POST /api/sessions`, id `probe-<run tag>-<probe id>`) and marks
+hidden (`PATCH /api/sessions/<id> {"hidden": true}`). The agent's session
+listings leave hidden sessions out by default, so a night of probes adds nothing
+to the owner's session list, while each transcript stays readable by its id.
+After the run the flag is set again and read back, and
+`hermes_probe_sessions{state="hidden|visible|unknown"}` counts the result. A
+probe whose session could not be created or hidden still runs and is judged:
+the measurement comes first, and `visible` or `unknown` above 0 says the list
+was not kept clean. The probes still write to the profile's memory the way any
+API conversation does; the agent's `/v1/runs` API has no option to run a turn
+without its memory provider.
+
 ## The memory provider
 
 With `hermes_learning_memory_plugin` set, `_memory_provider.yml` installs that
