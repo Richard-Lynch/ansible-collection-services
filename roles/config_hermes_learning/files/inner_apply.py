@@ -12,7 +12,9 @@
 # can never apply, so leaving it would count it failing forever. Stale means one of two codes:
 #
 #   stale_entry  the store's own closed failure class (tools.memory_tool.FAILURE_CLASS) is
-#                `stale_entry` (a pinned entry is no longer in MEMORY.md) AND its message says so;
+#                `stale_entry` (a pinned entry is no longer in MEMORY.md) AND its message says so
+#                AND the target's file, read again, holds entries (a missing or empty file, e.g.
+#                a wrong home or an unmounted memories/, would make every pin look stale);
 #   unpinned     the payload carries a destructive op with no `matched_entry`, the store set no
 #                failure class of its own (that check sets none upstream) AND its message is the
 #                "predates entry pinning" refusal.
@@ -69,13 +71,22 @@ from approval import write_approval as wa  # noqa: E402
 FAILURE_CLASS = getattr(mt, "FAILURE_CLASS", None)
 
 
+def target_has_entries(payload):
+    """True only when a fresh read of the payload's target file holds at least one entry."""
+    attr = "user_entries" if payload.get("target") == "user" else "memory_entries"
+    try:
+        return bool(getattr(mt.load_on_disk_store(), attr, None))
+    except Exception:  # cannot read it: not provably stale
+        return False
+
+
 def stale_code(payload, error, failure_class):
     """`stale_entry` / `unpinned` when every signal agrees the store refused this record as stale,
     else None (the record then stays pending). Never raises."""
-    if FAILURE_CLASS is None:  # a store with no closed failure class: cannot tell, keep it
+    if FAILURE_CLASS is None:  # defence in depth: with no class, neither branch below can match
         return None
     if failure_class == "stale_entry" and STALE_MESSAGES["stale_entry"] in error:
-        return "stale_entry"
+        return "stale_entry" if target_has_entries(payload) else None
     try:
         unpinned = any(not (op or {}).get("matched_entry") for op in mt.destructive_ops(payload))
     except Exception:  # an unreadable payload is not provably stale

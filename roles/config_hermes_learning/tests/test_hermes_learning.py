@@ -382,6 +382,7 @@ class Store:
         self.path = Path(os.environ["HERMES_HOME"]) / "memories" / "MEMORY.md"
         text = self.path.read_text() if self.path.exists() else ""
         self.entries = [e for e in text.split(DELIM) if e.strip()]
+        self.memory_entries = self.entries
 def load_on_disk_store():
     return Store()
 def apply_memory_pending(payload, store):
@@ -723,6 +724,56 @@ class AutoApply(unittest.TestCase):
         self.assertEqual(wk.get("memory_auto_rejected_stale"), 3)
         self.assertIsNone(wk.get("memory_rejected_inferred"))
 
+    def test_a_discarded_stale_record_is_never_inferred_as_a_human_rejection(self):
+        gone = {"action": "remove", "target": "memory", "old_text": "zz", "matched_entry": "zz"}
+        stage_from(self.home, "memory", "bs1", "background_review", gone)
+        cfg = self.cfg()  # off: the first run records bs1 as pending
+        self.assertEqual(self.hourly(), 0)
+        cfg = self.cfg(origins=["background_review"])
+        self.assertEqual(self.hourly(), 0)
+        self.assertEqual(self.pending_ids(), [])
+        self.assertEqual(self.hourly(), 0)
+        led = json.loads((Path(cfg["state_dir"]) / "ledger.json").read_text())
+        wk = led["weeks"][hl.iso_week(time.time())]
+        self.assertEqual(wk.get("memory_auto_rejected_stale"), 1)
+        self.assertIsNone(wk.get("memory_rejected_inferred"))
+        self.assertIsNone(wk.get("memory_approved_inferred"))
+
+    def test_an_empty_or_missing_memory_file_discards_nothing_as_stale(self):
+        gone = {"action": "remove", "target": "memory", "old_text": "zz", "matched_entry": "zz"}
+        for name in ("empty", "missing"):
+            with self.subTest(name):
+                stage_from(self.home, "memory", "bs1", "background_review", gone)
+                if name == "empty":
+                    self.mem.write_text("")
+                elif self.mem.exists():
+                    self.mem.unlink()
+                cfg = self.cfg(origins=["background_review"])
+                self.assertEqual(self.hourly(), 0)
+                self.assertEqual(self.pending_ids(), ["bs1"])
+                p = Path(cfg["textfile_dir"]) / "hermes_learning.prom"
+                self.assertEqual(prom_value(p, "hermes_learning_auto_apply_failing"), 1)
+                self.assertEqual(
+                    prom_value(
+                        p, "hermes_learning_auto_apply_rejected_stale", 'code="stale_entry"'
+                    ),
+                    0,
+                )
+
+    def test_a_stale_record_whose_id_is_not_a_plain_token_is_kept(self):
+        gone = {"action": "remove", "target": "memory", "old_text": "zz", "matched_entry": "zz"}
+        stage_from(self.home, "memory", "bs1", "background_review", gone)
+        p = self.home / "pending" / "memory" / "bs1.json"
+        rec = json.loads(p.read_text())
+        rec["id"] = "bs1.x"  # the fake's discard would still find a file by this name
+        p.write_text(json.dumps(rec))
+        (self.home / "pending" / "memory" / "bs1.x.json").write_text(json.dumps(rec))
+        cfg = self.cfg(origins=["background_review"])
+        self.assertEqual(self.hourly(), 0)
+        self.assertEqual(self.pending_ids(), ["bs1", "bs1.x"])
+        prom = Path(cfg["textfile_dir"]) / "hermes_learning.prom"
+        self.assertEqual(prom_value(prom, "hermes_learning_auto_apply_failing"), 2)
+
     def test_a_stale_record_of_a_non_auto_origin_is_never_touched(self):
         self._stage_stale_mix()
         # consolidation is not enabled: its stale record stays, as does every foreground one
@@ -768,6 +819,23 @@ class AutoApply(unittest.TestCase):
                     ),
                     0,
                 )
+
+    def test_unpinned_needs_the_predates_pinning_message(self):
+        stage_from(
+            self.home,
+            "memory",
+            "bu1",
+            "background_review",
+            {"action": "remove", "target": "memory", "old_text": "zz"},
+        )
+        (self.tree / "tools" / "memory_tool.py").write_text(
+            FAKE_MEMORY_TOOL.replace("predates entry pinning", "was refused for another reason")
+        )
+        cfg = self.cfg(origins=["background_review"])
+        self.assertEqual(self.hourly(), 0)
+        self.assertEqual(self.pending_ids(), ["bu1"])
+        p = Path(cfg["textfile_dir"]) / "hermes_learning.prom"
+        self.assertEqual(prom_value(p, "hermes_learning_auto_apply_failing"), 1)
 
     def test_unpinned_needs_an_unpinned_op_and_no_store_class(self):
         # the "predates pinning" message on a record whose ops are all pinned is not trusted

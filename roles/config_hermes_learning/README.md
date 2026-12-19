@@ -77,7 +77,10 @@ both are off by default, and neither touches skills.
   `unpinned` (a destructive op with no `matched_entry`, no failure class set, and
   the "predates entry pinning" message). Any other refusal (no match, ambiguous,
   over budget, a target error, an exception, a store without `FAILURE_CLASS`)
-  stays pending and is counted in `hermes_learning_auto_apply_failing`. A run that cannot complete
+  stays pending and is counted in `hermes_learning_auto_apply_failing`, and so
+  does a `stale_entry` refusal when the target file is missing or empty (a wrong
+  home would otherwise make every pin look stale). A stale batch is discarded
+  whole, its `add` ops with it, exactly as `/memory reject` drops it. A run that cannot complete
   (an unknown origin, a crash, a timeout) writes `hermes_learning_auto_apply_ok 0`
   and fails the `hourly` unit after the ledger has run; the records it applied
   before stopping are still counted, because the inner script reports each one

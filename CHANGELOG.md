@@ -13,7 +13,7 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- `config_hermes_learning`: the hourly memory auto-apply now discards a pending record of an auto-apply origin that the store refuses as stale, through the call `/memory reject <id>` makes (`approval.write_approval.discard_pending`), instead of leaving it pending and failing on every run. Stale is `stale_entry` (the store's closed failure class `FAILURE_CLASS` is `stale_entry` and its message says the pinned entry changed) or `unpinned` (a destructive op with no `matched_entry`, no failure class set, and the "predates entry pinning" message); both signals must agree, and any other refusal still stays pending. `hermes_learning_auto_apply_failing` now counts only refusals that are not stale.
+- `config_hermes_learning`: the hourly memory auto-apply now discards a pending record of an auto-apply origin that the store refuses as stale, through the call `/memory reject <id>` makes (`approval.write_approval.discard_pending`), instead of leaving it pending and failing on every run. Stale is `stale_entry` (the store's closed failure class `FAILURE_CLASS` is `stale_entry` and its message says the pinned entry changed) or `unpinned` (a destructive op with no `matched_entry`, no failure class set, and the "predates entry pinning" message); both signals must agree, a `stale_entry` refusal is trusted only when the target file, read again, holds entries (a missing or empty file would make every pin look stale), and any other refusal still stays pending. A stale batch is discarded whole, its `add` ops with it, as `/memory reject` drops it. `hermes_learning_auto_apply_failing` now counts only refusals that are not stale.
 
 ### Added
 

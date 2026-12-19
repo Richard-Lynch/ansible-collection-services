@@ -505,6 +505,18 @@ HELPS = {
 STALE_CODES = ("stale_entry", "unpinned")
 
 
+def stale_lines(auto: dict) -> list:
+    """hermes_learning_auto_apply_rejected_stale per code, every code present (0 = none)."""
+    by_code = {c: 0 for c in STALE_CODES}
+    for r in auto.get("rejected_stale", []):
+        code = r.get("code") if r.get("code") in by_code else "other"
+        by_code[code] = by_code.get(code, 0) + 1
+    return [
+        ("hermes_learning_auto_apply_rejected_stale", {"code": c}, n)
+        for c, n in sorted(by_code.items())
+    ]
+
+
 def auto_apply(cfg: dict, state_dir: Path, now: float) -> dict | None:
     """Apply pending memory writes of the configured origins (inner_apply.py), before the ledger
     reads the pending store. None when auto-apply is off. Every run is appended to the ROOT-ONLY
@@ -622,6 +634,10 @@ def cmd_hourly(cfg: dict) -> int:
         failed_lines = [("hermes_learning_read_ok", {}, 0)]
         if auto is not None:
             failed_lines.append(("hermes_learning_auto_apply_ok", {}, 1 if auto.get("ok") else 0))
+            failed_lines.append(
+                ("hermes_learning_auto_apply_failing", {}, len(auto.get("failed", [])))
+            )
+            failed_lines.extend(stale_lines(auto))
         atomic_write(tdir / "hermes_learning.prom", prom(failed_lines, HELPS))
         print(json.dumps({"ok": False, "error": str(exc)}))
         return 1
@@ -714,12 +730,7 @@ def cmd_hourly(cfg: dict) -> int:
     if auto is not None:
         lines.append(("hermes_learning_auto_apply_ok", {}, 1 if auto.get("ok") else 0))
         lines.append(("hermes_learning_auto_apply_failing", {}, len(auto.get("failed", []))))
-        by_code = {c: 0 for c in STALE_CODES}
-        for r in auto.get("rejected_stale", []):
-            code = r.get("code") if r.get("code") in by_code else "other"
-            by_code[code] = by_code.get(code, 0) + 1
-        for code, n in sorted(by_code.items()):
-            lines.append(("hermes_learning_auto_apply_rejected_stale", {"code": code}, n))
+        lines.extend(stale_lines(auto))
         if auto.get("ok"):
             lines.append(("hermes_learning_auto_apply_last_success_timestamp_seconds", {}, now))
     atomic_write(tdir / "hermes_learning.prom", prom(lines, HELPS))
