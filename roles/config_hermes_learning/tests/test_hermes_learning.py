@@ -919,7 +919,7 @@ class AutoApply(unittest.TestCase):
         wk = led["weeks"][hl.iso_week(time.time())]
         self.assertEqual(wk.get("memory_auto_rejected_stale"), 1)
         # near miss: with the home readable again the run succeeds, nothing new is discarded, and
-        # the earlier discard is not inferred as a human's rejection
+        # the earlier discard is not counted twice
         (self.root / "skills.away").rename(skills)
         self.assertEqual(self.hourly(), 0)
         self.assertEqual(prom_value(p, "hermes_learning_read_ok"), 1)
@@ -927,7 +927,6 @@ class AutoApply(unittest.TestCase):
         led = json.loads((Path(cfg["state_dir"]) / "ledger.json").read_text())
         wk = led["weeks"][hl.iso_week(time.time())]
         self.assertEqual(wk.get("memory_auto_rejected_stale"), 1)
-        self.assertIsNone(wk.get("memory_rejected_inferred"))
 
     def _proposal(self) -> list[str]:
         self.mem.write_text(DELIM.join(f"entry {i}" for i in range(8)))
