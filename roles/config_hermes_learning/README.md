@@ -68,16 +68,28 @@ both are off by default, and neither touches skills.
   Hermes stages its unattended removals and replacements whatever its
   `memory.write_approval` says) and `consolidation` (this role's job) are
   accepted; an unknown origin refuses the whole run, so a typo applies nothing.
-  A record the store refuses (its pinned entry has changed) stays pending and is
-  counted in `hermes_learning_auto_apply_failing`. A run that cannot complete
+  A record the store refuses as stale can never apply, so it is discarded through
+  the call `/memory reject <id>` makes (`approval.write_approval.discard_pending`)
+  and counted in `hermes_learning_auto_apply_rejected_stale{code=...}`, not as
+  failing. Stale is one of two codes, and both of the store's signals must agree:
+  `stale_entry` (its closed failure class `tools.memory_tool.FAILURE_CLASS` is
+  `stale_entry` and its message says the entry changed since it was staged) or
+  `unpinned` (a destructive op with no `matched_entry`, no failure class set, and
+  the "predates entry pinning" message). Any other refusal (no match, ambiguous,
+  over budget, a target error, an exception, a store without `FAILURE_CLASS`)
+  stays pending and is counted in `hermes_learning_auto_apply_failing`, and so
+  does a `stale_entry` refusal when the target file is missing or empty (a wrong
+  home would otherwise make every pin look stale). A stale batch is discarded
+  whole, its `add` ops with it, exactly as `/memory reject` drops it. A run that cannot complete
   (an unknown origin, a crash, a timeout) writes `hermes_learning_auto_apply_ok 0`
   and fails the `hourly` unit after the ledger has run; the records it applied
   before stopping are still counted, because the inner script reports each one
   as it completes. Each run is appended to the
   root-only `state_dir/auto_apply.jsonl` (ids, origins and the store's refusal
   reasons) and, when anything was applied or refused, to
-  `learning/auto_apply/<ts>.json` (ids and origins only), and the week's ledger
-  counts `memory_auto_applied` (never as an inferred human approval).
+  `learning/auto_apply/<ts>.json` (ids, origins and stale codes only), and the
+  week's ledger counts `memory_auto_applied` and `memory_auto_rejected_stale`
+  (never as an inferred human approval or rejection).
 
 Trust: a record's `origin` is written by the agent, in a directory the agent can
 write, so the origin filter separates Hermes's own flows, not the agent from
@@ -163,7 +175,9 @@ the gateway URL and key env-var name for consolidation, and the two model names.
   home and a fake `/v1/runs` (a broken skill lowers the pass rate). The
   unattended paths run against a stand-in for Hermes's `approval` and
   `tools.memory_tool` modules: only the named origins are applied, a foreign
-  origin and a skill record are left, a refused record stays pending, an unknown
+  origin and a skill record are left, a stale record (`stale_entry`, `unpinned`)
+  is discarded and counted only when the store's class and message agree, any
+  other refused record stays pending, an unknown
   origin applies nothing, and consolidation in apply mode still refuses over the
   cap and fails when the store refuses.
 - `tests/test_confinement.py` (stdlib): a symlinked `learning/`,

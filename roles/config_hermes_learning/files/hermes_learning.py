@@ -488,8 +488,12 @@ HELPS = {
         "1 if the last hourly auto-apply ran to completion, 0 if it failed (absent when it is off)"
     ),
     "hermes_learning_auto_apply_failing": (
-        "Pending memory writes of an auto-apply origin the agent's store refused this run (they stay"
-        " pending)"
+        "Pending memory writes of an auto-apply origin the agent's store refused this run for a"
+        " reason other than staleness (they stay pending)"
+    ),
+    "hermes_learning_auto_apply_rejected_stale": (
+        "Pending memory writes of an auto-apply origin the store refused as stale this run"
+        " (stale_entry or unpinned), discarded as /memory reject does, by code"
     ),
     "hermes_learning_auto_apply_last_success_timestamp_seconds": (
         "When the hourly auto-apply last ran to completion (absent when auto-apply is off)"
@@ -497,11 +501,29 @@ HELPS = {
 }
 
 
+# The refusal codes inner_apply discards as stale; each always gets a series, so 0 is "none this run"
+STALE_CODES = ("stale_entry", "unpinned")
+
+
+def stale_lines(auto: dict) -> list:
+    """hermes_learning_auto_apply_rejected_stale per code, every code present (0 = none)."""
+    by_code = {c: 0 for c in STALE_CODES}
+    for r in auto.get("rejected_stale", []):
+        code = r.get("code") if r.get("code") in by_code else "other"
+        by_code[code] = by_code.get(code, 0) + 1
+    return [
+        ("hermes_learning_auto_apply_rejected_stale", {"code": c}, n)
+        for c, n in sorted(by_code.items())
+    ]
+
+
 def auto_apply(cfg: dict, state_dir: Path, now: float) -> dict | None:
     """Apply pending memory writes of the configured origins (inner_apply.py), before the ledger
     reads the pending store. None when auto-apply is off. Every run is appended to the ROOT-ONLY
     state log `auto_apply.jsonl` (0600) with ids, origins and the store's refusal reasons; the
-    mirror and stdout get ids and counts only, because a refusal reason can quote an entry."""
+    mirror and stdout get ids and counts only, because a refusal reason can quote an entry.
+    A record the store refused as stale (`stale_entry`, `unpinned`) was discarded by inner_apply and
+    is listed in `rejected_stale` with its code, never in `failed`."""
     origins = list((cfg.get("auto_apply") or {}).get("origins") or [])
     if not origins:
         return None
@@ -510,13 +532,14 @@ def auto_apply(cfg: dict, state_dir: Path, now: float) -> dict | None:
         out = {
             "ok": got.get("status") == "ok",
             "applied": list(got.get("applied") or []),
+            "rejected_stale": list(got.get("rejected_stale") or []),
             "failed": list(got.get("failed") or []),
             "other": int(got.get("other") or 0),
             "error": "" if got.get("status") == "ok" else str(got.get("status")),
         }
     except Failed as exc:  # the ledger still runs; the failure is in the log and the metrics
         # inner_apply prints a line per record as it completes, so a crash or a timeout part-way
-        # still tells which records it applied (they are gone from pending/ and must be counted)
+        # still tells which records it applied or discarded (gone from pending/; must be counted)
         done = []
         for ln in exc.stdout.splitlines():
             try:
@@ -530,7 +553,12 @@ def auto_apply(cfg: dict, state_dir: Path, now: float) -> dict | None:
             "applied": [
                 {"id": r.get("id"), "origin": r.get("origin")} for r in done if r.get("applied")
             ],
-            "failed": [r for r in done if not r.get("applied")],
+            "rejected_stale": [
+                {"id": r.get("id"), "origin": r.get("origin"), "code": r.get("code")}
+                for r in done
+                if r.get("rejected_stale")
+            ],
+            "failed": [r for r in done if not r.get("applied") and not r.get("rejected_stale")],
             "other": 0,
             "error": str(exc),
         }
@@ -539,7 +567,7 @@ def auto_apply(cfg: dict, state_dir: Path, now: float) -> dict | None:
     fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"ts": now, "origins": origins, **out}, sort_keys=True) + "\n")
-    if out["applied"] or out["failed"]:
+    if out["applied"] or out["rejected_stale"] or out["failed"]:
         stamp = dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         agent_write(
             cfg,
@@ -548,6 +576,10 @@ def auto_apply(cfg: dict, state_dir: Path, now: float) -> dict | None:
                 {
                     "ts": stamp,
                     "applied": out["applied"],
+                    "rejected_stale": [
+                        {"id": r.get("id"), "origin": r.get("origin"), "code": r.get("code")}
+                        for r in out["rejected_stale"]
+                    ],
                     "failed": [
                         {"id": f.get("id"), "origin": f.get("origin")} for f in out["failed"]
                     ],
@@ -570,10 +602,19 @@ def cmd_hourly(cfg: dict) -> int:
     # ids are kept (bounded) so the next run never infers them as a human's approval, and the
     # week's count is saved now.
     auto_ids = [a["id"] for a in (auto or {}).get("applied", []) if a.get("id")]
-    if auto_ids:
+    stale_ids = [a["id"] for a in (auto or {}).get("rejected_stale", []) if a.get("id")]
+    if auto_ids or stale_ids:
         wk_now = ledger.setdefault("weeks", {}).setdefault(iso_week(now), {})
-        wk_now["memory_auto_applied"] = wk_now.get("memory_auto_applied", 0) + len(auto_ids)
-        state["auto_applied_ids"] = (state.get("auto_applied_ids", []) + auto_ids)[-1000:]
+        if auto_ids:
+            wk_now["memory_auto_applied"] = wk_now.get("memory_auto_applied", 0) + len(auto_ids)
+        if stale_ids:
+            wk_now["memory_auto_rejected_stale"] = wk_now.get(
+                "memory_auto_rejected_stale", 0
+            ) + len(stale_ids)
+        # one bounded list for both: a record auto-apply removed is never a human's decision
+        state["auto_applied_ids"] = (state.get("auto_applied_ids", []) + auto_ids + stale_ids)[
+            -1000:
+        ]
         atomic_write(state_dir / "state.json", json.dumps(state, indent=1), 0o600)
         atomic_write(state_dir / "ledger.json", json.dumps(ledger, indent=1, sort_keys=True), 0o600)
     try:
@@ -593,14 +634,18 @@ def cmd_hourly(cfg: dict) -> int:
         failed_lines = [("hermes_learning_read_ok", {}, 0)]
         if auto is not None:
             failed_lines.append(("hermes_learning_auto_apply_ok", {}, 1 if auto.get("ok") else 0))
+            failed_lines.append(
+                ("hermes_learning_auto_apply_failing", {}, len(auto.get("failed", [])))
+            )
+            failed_lines.extend(stale_lines(auto))
         atomic_write(tdir / "hermes_learning.prom", prom(failed_lines, HELPS))
         print(json.dumps({"ok": False, "error": str(exc)}))
         return 1
 
     pending = got.get("pending", [])
     events = got.get("skill_events", [])
-    # A record the auto-apply applied (this run or an earlier one whose ledger read failed) is
-    # counted as memory_auto_applied above, never inferred as a human's approval.
+    # A record the auto-apply applied or discarded as stale (this run or an earlier one whose
+    # ledger read failed) is counted above, never inferred as a human's approval or rejection.
     auto_seen = set(state.get("auto_applied_ids", []))
     resolved = [
         r
@@ -685,6 +730,7 @@ def cmd_hourly(cfg: dict) -> int:
     if auto is not None:
         lines.append(("hermes_learning_auto_apply_ok", {}, 1 if auto.get("ok") else 0))
         lines.append(("hermes_learning_auto_apply_failing", {}, len(auto.get("failed", []))))
+        lines.extend(stale_lines(auto))
         if auto.get("ok"):
             lines.append(("hermes_learning_auto_apply_last_success_timestamp_seconds", {}, now))
     atomic_write(tdir / "hermes_learning.prom", prom(lines, HELPS))
@@ -729,6 +775,7 @@ def cmd_hourly(cfg: dict) -> int:
                 "events": len(events),
                 "pinged": len(due) if ping_sent == now else 0,
                 "auto_applied": len(auto_ids),
+                "auto_apply_rejected_stale": len(stale_ids),
                 "auto_apply_failed": len((auto or {}).get("failed", [])),
                 "auto_apply_error": (auto or {}).get("error", ""),
                 "ping_configured": ping_cfg,

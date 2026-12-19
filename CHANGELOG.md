@@ -9,6 +9,16 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.13.0] — 2026-12-19
+
+### Changed
+
+- `config_hermes_learning`: the hourly memory auto-apply now discards a pending record of an auto-apply origin that the store refuses as stale, through the call `/memory reject <id>` makes (`approval.write_approval.discard_pending`), instead of leaving it pending and failing on every run. Stale is `stale_entry` (the store's closed failure class `FAILURE_CLASS` is `stale_entry` and its message says the pinned entry changed) or `unpinned` (a destructive op with no `matched_entry`, no failure class set, and the "predates entry pinning" message); both signals must agree, a `stale_entry` refusal is trusted only when the target file, read again, holds entries (a missing or empty file would make every pin look stale), and any other refusal still stays pending. A stale batch is discarded whole, its `add` ops with it, as `/memory reject` drops it. `hermes_learning_auto_apply_failing` now counts only refusals that are not stale.
+
+### Added
+
+- `config_hermes_learning`: metric `hermes_learning_auto_apply_rejected_stale{code="stale_entry"|"unpinned"}` (records discarded as stale this run), a `rejected_stale` list (ids, origins, codes) in `auto_apply.jsonl` and the mirror copy `learning/auto_apply/<ts>.json`, and the ledger count `memory_auto_rejected_stale`. A discarded record is never inferred as a human's rejection.
+
 ## [2.12.1] — 2026-12-18
 
 ### Fixed
