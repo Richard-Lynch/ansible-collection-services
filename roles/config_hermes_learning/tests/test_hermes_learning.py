@@ -898,6 +898,36 @@ class AutoApply(unittest.TestCase):
         wk = led["weeks"][hl.iso_week(time.time())]
         self.assertEqual(wk.get("memory_auto_rejected_stale"), 1)
 
+    def test_a_failed_ledger_read_still_reports_the_stale_discards(self):
+        # the auto-apply runs and discards a stale record, then the ledger read fails (no skills/):
+        # the fallback metrics still carry every stale code, so the discard is not lost from view
+        gone = {"action": "remove", "target": "memory", "old_text": "zz", "matched_entry": "zz"}
+        stage_from(self.home, "memory", "bs1", "background_review", gone)
+        skills = self.home / "skills"
+        skills.rename(self.root / "skills.away")
+        cfg = self.cfg(origins=["background_review"])
+        self.assertEqual(self.hourly(), 1)
+        self.assertEqual(self.pending_ids(), [])
+        p = Path(cfg["textfile_dir"]) / "hermes_learning.prom"
+        self.assertEqual(prom_value(p, "hermes_learning_read_ok"), 0)
+        self.assertEqual(prom_value(p, "hermes_learning_auto_apply_ok"), 1)
+        self.assertEqual(prom_value(p, "hermes_learning_auto_apply_failing"), 0)
+        stale = "hermes_learning_auto_apply_rejected_stale"
+        self.assertEqual(prom_value(p, stale, 'code="stale_entry"'), 1)
+        self.assertEqual(prom_value(p, stale, 'code="unpinned"'), 0)
+        led = json.loads((Path(cfg["state_dir"]) / "ledger.json").read_text())
+        wk = led["weeks"][hl.iso_week(time.time())]
+        self.assertEqual(wk.get("memory_auto_rejected_stale"), 1)
+        # near miss: with the home readable again the run succeeds, nothing new is discarded, and
+        # the earlier discard is not counted twice
+        (self.root / "skills.away").rename(skills)
+        self.assertEqual(self.hourly(), 0)
+        self.assertEqual(prom_value(p, "hermes_learning_read_ok"), 1)
+        self.assertEqual(prom_value(p, stale, 'code="stale_entry"'), 0)
+        led = json.loads((Path(cfg["state_dir"]) / "ledger.json").read_text())
+        wk = led["weeks"][hl.iso_week(time.time())]
+        self.assertEqual(wk.get("memory_auto_rejected_stale"), 1)
+
     def _proposal(self) -> list[str]:
         self.mem.write_text(DELIM.join(f"entry {i}" for i in range(8)))
         prop = self.root / "prop.json"
