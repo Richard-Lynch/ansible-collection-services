@@ -486,6 +486,15 @@ argument_specs:
         type: bool
         required: false
         default: false
+      hermes_managed_published_elsewhere:
+        description:
+          - Another tool publishes managed/config.yaml, with a checksum of the rest
+          - as its first line. The role then neither writes that file nor records its
+          - sha256, and lists the managed leaves by name only. It refuses, before any
+          - write, an installed file that does not belong to the side named here.
+        type: bool
+        required: false
+        default: false
       hermes_raw_read_prefixes:
         description:
           - Config key prefixes the pinned Hermes image reads RAW from config.yaml,

@@ -1,12 +1,49 @@
 ---
-# The managed-scope DOCUMENT and the two refusals that decide whether it may be staged, as their
-# own file so they run BEFORE the merge quiesces the stack (_config_merge.yml) and again at the top
-# of _managed_scope.yml. Pure: reads hermes__owned_all, writes nothing but a fact.
+# Whether this converge may touch the managed scope: who wrote the installed file, and what is about
+# to be pinned. Its own file so it runs BEFORE anything is written or stopped (_owned_leaves.yml) and
+# again at the top of _managed_scope.yml. It writes nothing but facts.
+#
+# TWO WRITERS, ONE AT A TIME. With hermes_managed_published_elsewhere another tool publishes
+# managed/config.yaml whole, and its first line says so: hermes__locked_mark, then the sha256 of the
+# rest. Each side refuses the other's file. No file at all is a new guest, and is allowed.
+- name: Name the line that marks a managed file published elsewhere
+  ansible.builtin.set_fact:
+    # Exactly LOCKED_MARK in scripts/policy_preflight.py.
+    hermes__locked_mark: "# locked layer; do not edit; sha256 of everything below this line: "
+
+- name: Is there a managed config.yaml
+  ansible.builtin.stat:
+    path: "{{ hermes_config_dir }}/managed/config.yaml"
+  register: hermes__managed_installed_stat
+
+# A file that exists and cannot be read fails here, so it never counts as absent.
+- name: Read the installed managed config.yaml
+  ansible.builtin.slurp:
+    src: "{{ hermes_config_dir }}/managed/config.yaml"
+  register: hermes__managed_installed
+  when: hermes__managed_installed_stat.stat.exists
+
+- name: HARD GATE - the installed managed file belongs to the side hermes_managed_published_elsewhere names
+  ansible.builtin.assert:
+    that:
+      - >-
+        (hermes__managed_installed.content | b64decode).startswith(hermes__locked_mark)
+        == (hermes_managed_published_elsewhere | bool)
+    fail_msg: >-
+      {{ hermes_config_dir }}/managed/config.yaml
+      {{ 'was not published elsewhere (its first line is no checksum line), but hermes_managed_published_elsewhere is true. Publish it there first'
+         if hermes_managed_published_elsewhere | bool else
+         'was published elsewhere (its first line is a checksum line), but hermes_managed_published_elsewhere is false. This role would replace it with its own' }}.
+      Nothing was changed.
+    quiet: true
+  when: hermes__managed_installed_stat.stat.exists
+
 - name: Build the managed-scope document from the tier-C leaves
   ansible.builtin.set_fact:
     hermes__managed_doc: "{{ hermes__owned_all | richard_lynch.services.hermes_managed_document(hermes_raw_read_prefixes) }}"
   # NO no_log: the document holds tier-C NON-secret leaves only (the filter refuses a secret one),
   # and hiding the task would also hide the filter's refusal message, which is the useful part.
+  when: not (hermes_managed_published_elsewhere | bool)
 
 - name: HARD GATE - the pinned set must not be empty
   # An empty managed file is the fail-open state the preflight exists to refuse; staging one would
@@ -19,3 +56,27 @@
       platform_toolsets, hooks_auto_accept and the approvals and write-approval keys: declare them
       in hermes_config_owned (inventory).
     quiet: true
+  when: not (hermes_managed_published_elsewhere | bool)
+
+# The role then only LISTS the managed leaves, by name. The preflight refuses a start when a listed
+# name is not in the file, so such a list is refused here, while the old one still stands. The
+# projection's "add" rows are the names the installed document lacks.
+- name: HARD GATE - every managed name about to be listed is in the file published elsewhere
+  vars:
+    _managed: "{{ hermes__owned_all | reject('in', hermes__owned_all | richard_lynch.services.hermes_user_layer_leaves(true)) | list }}"
+    _absent: >-
+      {{ ((hermes__managed_installed.content | b64decode | from_yaml)
+          | richard_lynch.services.hermes_owned_projection(_managed)).diff
+         | selectattr('action', 'equalto', 'add') | map(attribute='key') | list
+         if hermes__managed_installed_stat.stat.exists else [] }}
+  ansible.builtin.assert:
+    that:
+      - _managed | length > 0
+      - _managed | selectattr('secret', 'defined') | selectattr('secret') | list | length == 0
+      - _absent | length == 0
+    fail_msg: >-
+      The managed names cannot be listed: there must be at least one, none may be a secret, and each
+      must be in {{ hermes_config_dir }}/managed/config.yaml. Not in the file: {{ _absent }}. A new
+      name is published there first. Nothing was changed.
+    quiet: true
+  when: hermes_managed_published_elsewhere | bool

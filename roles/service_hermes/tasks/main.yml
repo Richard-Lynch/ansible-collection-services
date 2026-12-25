@@ -160,6 +160,9 @@
     quiet: true
   when: hermes_slack_enabled | bool
 
+- name: HARD GATES - the owned leaves, and whose managed file is installed
+  ansible.builtin.include_tasks: _owned_leaves.yml
+
 # ---------------------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------------------
@@ -336,7 +339,7 @@
 #
 # BLOCK/RESCUE: the merge stops the stack when an owned leaf drifts, and the converge further down
 # is what starts it again. Every gate that can refuse is evaluated BEFORE the quiesce
-# (_managed_gate.yml), so a refusal leaves the stack up; the rescue covers what no gate can
+# (_owned_leaves.yml), so a refusal leaves the stack up; the rescue covers what no gate can
 # predict (a write that fails on disk) so the dashboard and API are never left down by a failed
 # play. It starts the stack only if the quiesce stopped it, then re-raises the failure.
 - name: Merge the owned leaves and stage the managed scope, restarting the stack on failure

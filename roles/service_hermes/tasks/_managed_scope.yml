@@ -6,6 +6,10 @@
 # order; a molecule scenario includes them in the same order). Only WRITES happen here; the
 # document is built and gated in _managed_gate.yml before the merge's quiesce.
 #
+# With hermes_managed_published_elsewhere the role neither writes config.yaml nor keeps its sha256:
+# that file carries its own checksum, and the missing managed.sha256 is how its publisher sees that
+# this role has let go.
+#
 # ENFORCED when hermes_managed_enforce is true: compose mounts managed/ at
 # hermes_managed_mount_dir (a DIRECTORY mount, so a rename by `copy` is seen and no file inode is
 # pinned), pins HERMES_MANAGED_DIR to it, mounts policy/ read-only, and makes
@@ -22,10 +26,10 @@
 #
 # The pinned-key list is ours: every owned leaf of tier C (upstream ships none). A tier-C leaf that
 # is a secret is refused by the filter -- the managed file is world-readable.
-# The document and its two refusals live in _managed_gate.yml, which _config_merge.yml already ran
-# before the quiesce (so a refusal leaves the stack up). Re-run here so this
-# entrypoint cannot write an empty or secret-bearing pin when included on its own.
-- name: Build the managed-scope document and refuse an empty or secret-bearing pin
+# The document and its refusals live in _managed_gate.yml, which already ran before anything was
+# written (_owned_leaves.yml). Re-run here so this entrypoint gates itself when included on its own,
+# and so a converge that paused in between looks again.
+- name: Gate the managed scope again
   ansible.builtin.include_tasks: _managed_gate.yml
 
 - name: Ensure the managed staging directory exists
@@ -35,13 +39,20 @@
     mode: "0755"
 
 # sort_keys so a re-render is byte-stable; the recorded hash is of exactly these bytes.
+# `validate` runs on the guest right before the rename and looks at the file being REPLACED, not at
+# the new one: a converge that paused after its gates still refuses a file published in the meantime.
 # guard-check: ignore DIFFLEAK-01 — hermes__managed_doc is built by richard_lynch.services.hermes_managed_document, which REFUSES a secret leaf (_managed_gate.yml); the file is world-readable by design, so its diff discloses nothing the file does not
 - name: Render the managed config.yaml (root-owned on the guest, 0644)
   ansible.builtin.copy:
     dest: "{{ hermes_config_dir }}/managed/config.yaml"
     mode: "0644"
     content: "{{ hermes__managed_doc | to_nice_yaml(indent=2, sort_keys=true) }}"
+    validate: >-
+      sh -c '[ -e "$0" ] || exit 0; hermes_first=$(head -n 1 "$0") || exit 1;
+      case "$hermes_first" in "{{ hermes__locked_mark }}"*) echo "managed/config.yaml was published elsewhere" >&2; exit 1;; esac'
+      {{ (hermes_config_dir ~ '/managed/config.yaml') | quote }} %s
   register: hermes__managed_file
+  when: not (hermes_managed_published_elsewhere | bool)
 
 - name: Record the sha256 the preflight will require
   ansible.builtin.copy:
@@ -49,6 +60,14 @@
     mode: "0644"
     content: "{{ hermes__managed_doc | to_nice_yaml(indent=2, sort_keys=true) | hash('sha256') }}  managed/config.yaml\n"
   register: hermes__managed_sha
+  when: not (hermes_managed_published_elsewhere | bool)
+
+# Not a reason to restart: the preflight does not read it for a file with its own checksum.
+- name: Let go of the recorded sha256
+  ansible.builtin.file:
+    path: "{{ hermes_config_dir }}/policy/managed.sha256"
+    state: absent
+  when: hermes_managed_published_elsewhere | bool
 
 # guard-check: ignore DIFFLEAK-01 — the content is a static script read verbatim from the role (lookup file, never templated), so the rendered text carries no credential and its diff discloses nothing the shipped file does not
 - name: Stage the preflight script

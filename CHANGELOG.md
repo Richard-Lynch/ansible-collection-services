@@ -9,6 +9,19 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.15.0] — 2026-12-25
+
+### Added
+
+- `service_hermes`: `hermes_managed_published_elsewhere` (default `false`: the rendered files are the same bytes as before). Turned on, another tool publishes `managed/config.yaml` whole, with a checksum of the rest as its first line. The role then neither builds nor writes that file, deletes `policy/managed.sha256`, and lists the managed leaves in `owned-keys.json` by name and tier, without a value.
+- `service_hermes`: the policy preflight accepts a managed file with such a first line when the rest matches it, and then does not read `managed.sha256`. A line that does not match is refused even beside a right `managed.sha256`. A leaf listed without a value must be present in the file.
+- `hermes_owned_keys_document`: `managed_values` (default `true`). False leaves the value out of every managed-layer tier-C leaf.
+
+### Changed
+
+- `service_hermes`: the role refuses to converge when the installed managed file does not belong to the side the option names, or, with the option on, when a managed name it would list is not in that file. No file at all is allowed. This applies with the option off too: a file published elsewhere is never overwritten. The write checks again right before the rename, so a converge that paused after its gates refuses as well.
+- `service_hermes`: the gates on the owned leaves run with the role's other gates, before it writes or stops anything. They ran after the compose files were written.
+
 ## [2.14.0] — 2026-12-25
 
 ### Added

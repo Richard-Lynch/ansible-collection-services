@@ -39,9 +39,12 @@ names its cause rather than reading as "unhealthy":
   readable  it can be opened
   owner     it is owned by --expect-uid and is mode 0644 (not group/world writable)
   parses    it is YAML and a mapping
-  hash      its sha256 equals the one the role recorded in --sha-file
-  keys      every tier-C leaf of --owned is present with the declared value (no secret is ever
-            compared: tier-C secrets are refused when the managed file is built)
+  hash      a file whose first line is a checksum line (LOCKED_MARK: it is published elsewhere)
+            matches that line; --sha-file is then not read. Any other file's sha256 equals the one
+            the role recorded in --sha-file
+  keys      every tier-C leaf of --owned is present with the declared value, or merely present when
+            it is listed without one (no secret is ever compared: tier-C secrets are refused when
+            the managed file is built)
 
 THE GRAMMAR IS THE CONSUMER'S. In the container (--consumer-root /opt/hermes) the managed file is
 parsed by Hermes' own hermes_yaml.safe_load (ruamel underneath; the image has NO PyYAML, so a
@@ -65,6 +68,9 @@ import stat
 import sys
 
 _MISSING = object()
+# The first line of a managed file published elsewhere: this, then the sha256 of all that follows it.
+# The role's gate and its write look for the same text (tasks/_managed_gate.yml).
+LOCKED_MARK = b"# locked layer; do not edit; sha256 of everything below this line: "
 _KEY = "HERMES_MANAGED_DIR"
 # Every environment name that re-points (or once re-pointed) a policy component: the managed scope,
 # the policy hook's owned-keys list and data root, the send gate's config. Hermes loads the
@@ -329,14 +335,20 @@ def run(args) -> list[tuple[bool, str, str]]:
     except Exception as exc:  # noqa: BLE001 - any parse failure is the finding
         check(False, "parses", f"{type(exc).__name__}: {str(exc)[:120]}")
 
-    try:
-        with open(args.sha_file, encoding="utf-8") as fh:
-            want = fh.read().split()[0]
-    except (OSError, IndexError) as exc:
-        check(False, "hash", f"cannot read the recorded sha256 at {args.sha_file}: {exc}")
+    first, _nl, body = raw.partition(b"\n")
+    if first.startswith(LOCKED_MARK):
+        have = hashlib.sha256(body).hexdigest()
+        want = first[len(LOCKED_MARK) :].decode("ascii", "replace")
+        check(have == want, "hash", f"file {have[:12]} vs its own first line {want[:12]}")
     else:
-        have = hashlib.sha256(raw).hexdigest()
-        check(have == want, "hash", f"file {have[:12]} vs recorded {want[:12]}")
+        try:
+            with open(args.sha_file, encoding="utf-8") as fh:
+                want = fh.read().split()[0]
+        except (OSError, IndexError) as exc:
+            check(False, "hash", f"cannot read the recorded sha256 at {args.sha_file}: {exc}")
+        else:
+            have = hashlib.sha256(raw).hexdigest()
+            check(have == want, "hash", f"file {have[:12]} vs recorded {want[:12]}")
 
     try:
         with open(args.owned, encoding="utf-8") as fh:
@@ -364,7 +376,7 @@ def run(args) -> list[tuple[bool, str, str]]:
         have = _get(doc, entry["key"].split(".")) if isinstance(doc, dict) else _MISSING
         if have is _MISSING:
             bad.append(f"{entry['key']} absent")
-        elif have != entry["value"]:
+        elif "value" in entry and have != entry["value"]:
             bad.append(f"{entry['key']} = {have!r}, want {entry['value']!r}")
     check(not bad, "keys", f"{len(tier_c)} tier-C leaves" if not bad else "; ".join(bad))
     return results
