@@ -17,10 +17,12 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -33,6 +35,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "files"))
 spec = importlib.util.spec_from_file_location("agent_state", SRC)
 S = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(S)
+
+
+SECONDS = 3  # how long the two writers of TwoUsers run against each other
 
 
 def database(path: Path, rows: int = 3) -> None:
@@ -259,6 +264,14 @@ class WhichRecords(Base):
                 self.refused(f"{self.records}/one", "holds neither")
 
 
+class WhereTheBotsAre(Base):
+    def test_a_bots_directory_outside_the_root_refuses_before_there_is_any_record(self):
+        for bad in ("/profiles", "../profiles", "a/../../b", "", "."):
+            with self.subTest(bad):
+                self.refused("must be relative", extra=("--bots-dir", bad))
+        self.taken("--bots-dir", "profiles/")
+
+
 class BotsThatComeAndGo(Base):
     def during(self, what) -> None:
         """Run `what` once, after the databases are taken and before the tree is walked."""
@@ -289,6 +302,15 @@ class BotsThatComeAndGo(Base):
     def test_made_and_gone_refuses(self):
         self.record("one")
         self.refused("profiles/one is gone", f"{self.records}/one")
+
+    def test_no_bots_directory_yet_goes_on_only_while_every_bot_is_creating(self):
+        (self.root / "profiles").rmdir()
+        self.record("one", "creating")
+        self.assertEqual(set(self.taken()["sqlite"]), {"state.db"})
+        self.share = self.t / "share2"
+        self.share.mkdir()
+        self.record("two", "made")
+        self.refused("profiles is gone", str(self.records))
 
     def test_creating_and_not_there_yet_is_no_bot(self):
         self.record("one", "creating")
@@ -348,6 +370,9 @@ class Links(Base):
     def test_a_linked_database_refuses(self):
         (self.bot("one") / "extra.db").symlink_to(self.outside / "state.db")
         self.refused("symlink", "profiles/one/extra.db")
+        (self.root / "profiles/one/extra.db").unlink()
+        (self.root / "profiles/one/dir.db").symlink_to(self.outside)
+        self.refused("symlink", "profiles/one/dir.db")
 
     def test_a_linked_directory_is_not_followed_and_is_reported(self):
         (self.bot("one") / "cron").symlink_to(self.outside)
@@ -375,7 +400,9 @@ class Links(Base):
                     aside.rename(victim)
 
         with mock.patch.object(S.sqlite3, "connect", connect):
-            self.refused("profiles/one/state.db", "replaced while")
+            # Not put back, a linked database is refused for what it is.
+            why = "replaced while" if back or replacement.is_dir() else "not a regular file"
+            self.refused("profiles/one/state.db", why)
 
     def test_a_database_swapped_for_a_link_as_it_is_opened_refuses(self):
         self.bot("one")
@@ -413,13 +440,166 @@ class Links(Base):
         with mock.patch.object(S, "open_files", open_files):
             self.refused("profiles/one/state.db", "replaced while")
 
-    def test_a_name_cannot_carry_sqlite_parameters(self):
-        name = "x?mode=rwc&y=.db"
+
+class OddEntries(Base):
+    def test_odd_names_are_archived_and_restored_with_their_own_contents(self):
+        # Each would name ANOTHER file, or open it read-write, if put in a URI unquoted.
+        names = ("x?mode=rwc&y=.db", "a%2fb.db", "c#d.db", "e%00.db")
         home = self.bot("one", dbs=())
-        database(home / "plain.db")
-        (home / "plain.db").rename(home / name)
-        self.assertIn(f"profiles/one/{name}", self.taken()["sqlite"])
-        self.assertFalse((home / "x").exists())
+        for rows, name in enumerate(names, 1):
+            database(home / "plain.db", rows=rows)
+            (home / "plain.db").rename(home / name)
+        want = {f"profiles/one/{n}": {"t": rows} for rows, n in enumerate(names, 1)}
+        rc, err, said = self.backup()
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual({k: v for k, v in said["sqlite"].items() if k != "state.db"}, want)
+        back = self.t / "restored"
+        argv = ["--archive", str(self.share / said["archive"]), "--identity", "x"]
+        rc, err, _said = self.main("restore", *argv, "--root", str(back))
+        self.assertEqual((rc, err), (0, ""))
+        for tree in (home, back / "profiles/one"):
+            self.assertEqual(sorted(p.name for p in tree.iterdir()), sorted([*names, "SOUL.md"]))
+        for rows, name in enumerate(names, 1):
+            shutil.copyfile(back / "profiles/one" / name, self.t / "plain.db")
+            with contextlib.closing(sqlite3.connect(self.t / "plain.db")) as c:
+                self.assertEqual(c.execute("SELECT count(*) FROM t").fetchone(), (rows,))
+
+    def unlistable(self, where: Path, error: OSError):
+        """`where` cannot be listed (a mock, because root can read any directory)."""
+        real = os.scandir
+
+        def scandir(path="."):
+            if not isinstance(path, int) and Path(path) == where:
+                error.filename = str(path)
+                raise error
+            return real(path)
+
+        return mock.patch.object(os, "scandir", scandir)
+
+    def test_a_directory_that_cannot_be_read_refuses(self):
+        cron = self.bot("one", dbs=("state.db", "cron/deliveries.db")) / "cron"
+        with self.unlistable(cron, PermissionError(13, "Permission denied")):
+            with self.assertRaisesRegex(S.Refused, "cannot read .*/cron"):
+                S.bot_databases(self.root, "profiles/one", [])
+            # The archive walk too, where discovery has nothing to say.
+            with mock.patch.object(S, "bot_databases", lambda *a: ["profiles/one/state.db"]):
+                self.refused("cannot read", str(cron))
+        (self.root / "skills").mkdir()
+        with self.unlistable(self.root / "skills", OSError(5, "Input/output error")):
+            self.refused("cannot read", "skills")
+
+    def test_an_excluded_directory_need_not_be_readable_and_a_deleted_one_is_no_error(self):
+        home = self.bot("one")
+        (home / "caches").mkdir()
+        with self.unlistable(home / "caches", PermissionError(13, "Permission denied")):
+            self.taken("--exclude", "caches/")
+        self.share = self.t / "share2"
+        self.share.mkdir()
+        with self.unlistable(home / "caches", FileNotFoundError(2, "No such file or directory")):
+            self.taken()
+
+    @contextlib.contextmanager
+    def not_for_ever(self):
+        """A blocked open ends the run here instead of hanging it."""
+        import faulthandler
+
+        faulthandler.dump_traceback_later(20, exit=True)
+        try:
+            yield
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+
+    def test_a_fifo_named_like_a_database_or_its_sidecar_refuses_and_does_not_block(self):
+        home = self.bot("one")
+        for name in ("extra.db", "state.db-journal", "state.db-wal"):
+            with self.subTest(name), self.not_for_ever():
+                os.mkfifo(home / name)
+                self.refused(f"profiles/one/{name}", "not a regular file")
+                (home / name).unlink()
+        self.taken()
+
+    def test_a_fifo_swapped_in_as_sqlite_opens_it_does_not_block(self):
+        home, real = self.bot("one"), sqlite3.connect
+        db = home / "state.db"
+
+        def connect(database, *a, **kw):
+            if str(database).startswith(f"file:{db}"):
+                db.unlink()
+                os.mkfifo(db)
+            return real(database, *a, **kw)
+
+        with mock.patch.object(S.sqlite3, "connect", connect), self.not_for_ever():
+            self.refused("profiles/one/state.db")
+
+    def test_an_excluded_database_of_a_recorded_bot_is_left_out(self):
+        self.bot("one", dbs=("state.db", "scratch.db"))
+        self.assertNotIn("profiles/one/scratch.db", self.taken("--exclude", "scratch.db")["sqlite"])
+
+    def test_a_directory_named_like_a_database_is_only_a_directory(self):
+        (self.bot("one") / "notes.db").mkdir()
+        database(self.root / "profiles/one/notes.db/in.db")
+        self.assertIn("profiles/one/notes.db/in.db", self.taken()["sqlite"])
+
+
+@unittest.skipUnless(sys.platform == "linux" and os.getuid() == 0, "needs root on Linux")
+class TwoUsers(Base):
+    AGENT = 10000
+
+    def test_a_root_backup_does_not_break_the_agents_writer(self):
+        self.t.chmod(0o711)
+        home = self.bot("one")
+        for p in (self.root, *self.root.rglob("*")):
+            os.chown(p, self.AGENT, self.AGENT)
+        db, log = home / "state.db", home / "writer.txt"
+        pid = os.fork()
+        if pid == 0:  # the agent: never returns
+            failed: list[str] = []
+            wrote = 0
+            try:
+                os.setgroups([])
+                os.setgid(self.AGENT)
+                os.setuid(self.AGENT)
+                end = time.monotonic() + SECONDS
+                while time.monotonic() < end:
+                    try:  # the last to close removes -wal and -shm, so each round makes them anew
+                        with contextlib.closing(sqlite3.connect(db, timeout=30)) as c:
+                            c.execute("PRAGMA journal_mode=WAL")
+                            c.execute("INSERT INTO t VALUES (NULL)")
+                            c.commit()
+                        wrote += 1
+                    except sqlite3.Error as e:
+                        failed.append(str(e))
+                log.write_text(json.dumps([wrote, len(failed), sorted(set(failed))]))
+            finally:
+                os._exit(0)
+        taken, refused, strange = 0, [], set()
+        while os.waitpid(pid, os.WNOHANG) == (0, 0):
+            try:
+                S.sqlite_snapshot(self.root, "profiles/one/state.db", self.t / "copy.db")
+                taken += 1
+            except (S.Refused, sqlite3.Error) as e:
+                refused.append(str(e))
+            (self.t / "copy.db").unlink(missing_ok=True)
+        # What a backup of a closed database leaves behind must be the agent's.
+        S.sqlite_snapshot(self.root, "profiles/one/state.db", self.t / "copy.db")
+        for suffix in ("-wal", "-shm"):
+            with contextlib.suppress(FileNotFoundError):
+                st = os.stat(f"{db}{suffix}")
+                if st.st_uid != self.AGENT or not st.st_mode & stat.S_IWUSR:
+                    strange.add((suffix, st.st_uid, oct(st.st_mode)))
+        self.assertEqual(refused, [])
+        self.assertGreater(taken, 0)
+        self.assertEqual(json.loads(log.read_text())[1:], [0, []])
+        self.assertEqual(strange, set())
+
+    def test_a_database_its_owner_cannot_reach_here_is_opened_by_root(self):
+        home = self.bot("one")
+        for p in (self.root, *self.root.rglob("*")):
+            os.chown(p, self.AGENT, self.AGENT)
+        self.t.chmod(0o700)  # as where only a container's mount leads the agent to its files
+        self.assertEqual(self.taken()["sqlite"]["profiles/one/state.db"]["tables"], {"t": 3})
+        self.assertEqual((os.geteuid(), os.getegid()), (0, os.getgid()))
+        self.assertEqual((home / "state.db").stat().st_uid, self.AGENT)
 
 
 class Restore(Base):

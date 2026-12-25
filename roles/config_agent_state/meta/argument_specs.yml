@@ -196,7 +196,7 @@ argument_specs:
       agent_state_bots_dir:
         description:
           - Directory (relative to the root) the recorded bots live in, one directory per bot.
-          - Read only with agent_state_bot_records_dir.
+          - No '..'. Read only with agent_state_bot_records_dir.
         type: str
         required: false
         default: profiles
@@ -334,7 +334,7 @@ argument_specs:
       agent_state_bots_dir:
         description:
           - Directory (relative to the root) the recorded bots live in, one directory per bot.
-          - Read only with agent_state_bot_records_dir.
+          - No '..'. Read only with agent_state_bot_records_dir.
         type: str
         required: false
         default: profiles

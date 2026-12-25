@@ -45,6 +45,7 @@ build_ignore:
   - export.manifest
   - tests/output
   - tests/boot
+  - roles/config_agent_state/tests/boot
   - roles/service_litellm/tests/boot
   - roles/*/meta/argument_specs.py
   - roles/*/molecule

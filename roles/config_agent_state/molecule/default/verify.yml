@@ -1033,6 +1033,35 @@
         argv: [diff, -r, -x, "*.db", "{{ w }}/src_bots/profiles", "{{ w }}/restored_bots/profiles"]
       changed_when: false
 
+    - name: Install with a bots directory outside the state root (there is no record of it yet)
+      block:
+        - name: Install
+          ansible.builtin.include_role:
+            name: config_agent_state
+          vars:
+            <<: *as_common
+            agent_state_install_dir: "{{ w }}/install-outside"
+            agent_state_unit_dir: "{{ w }}/units-outside"
+            agent_state_backup_recipient: "{{ _pub.stdout | trim }}"
+            agent_state_deploy_key: "{{ lookup('ansible.builtin.file', w ~ '/keys/deploy') }}"
+            agent_state_bot_records_dir: "{{ w }}/no-records"
+            agent_state_bots_dir: ../profiles
+        - name: Accepted
+          ansible.builtin.set_fact:
+            _accepted: true
+            _cause: ""
+      rescue:
+        - name: Refused
+          ansible.builtin.set_fact:
+            _accepted: false
+            _cause: "{{ ansible_failed_result.msg | default('') }}"
+
+    - name: HARD GATE — refused at install, not at the first record
+      ansible.builtin.assert:
+        that: [not (_accepted | bool), "'must be a directory relative to the state root' in _cause"]
+        fail_msg: "accepted={{ _accepted }} cause={{ _cause }}"
+        quiet: true
+
     - name: Which wrappers name a records directory
       ansible.builtin.command:
         argv: [grep, -l, -e, "--bot-records", "{{ w }}/install/backup-nightly.sh", "{{ w }}/install-bots/backup-nightly.sh"]

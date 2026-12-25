@@ -209,7 +209,7 @@ _O = {
         default="profiles",
         description=[
             "Directory (relative to the root) the recorded bots live in, one directory per bot.",
-            "Read only with agent_state_bot_records_dir.",
+            "No '..'. Read only with agent_state_bot_records_dir.",
         ],
     ),
     "agent_state_enable_timers": OptionSpec(

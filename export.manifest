@@ -101,6 +101,7 @@ roles/config_agent_state/templates/job.service.j2
 roles/config_agent_state/templates/job.sh.j2
 roles/config_agent_state/templates/job.timer.j2
 roles/config_agent_state/templates/quiet-start.overlay.yml.j2
+roles/config_agent_state/tests/boot/run.sh
 roles/config_agent_state/tests/test_bot_records.py
 roles/config_agent_state/tests/test_confinement.py
 roles/config_hermes_learning/README.md

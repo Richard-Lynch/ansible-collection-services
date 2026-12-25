@@ -81,7 +81,7 @@ agent_state_sqlite_files__default: []
 agent_state_bot_records_dir__default: ''
 
 # Directory (relative to the root) the recorded bots live in, one directory per bot.
-# Read only with agent_state_bot_records_dir.
+# No '..'. Read only with agent_state_bot_records_dir.
 agent_state_bots_dir__default: profiles
 
 # OS packages the mechanics need. The role asserts each binary is present afterwards

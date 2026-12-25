@@ -21,6 +21,17 @@
     quiet: true
   loop: "{{ agent_state_mirror_paths | default([]) }}"
 
+- name: HARD GATE — the recorded bots' directory is relative and stays inside the state root
+  # Here and not at the first record: the nightly job would otherwise install well and fail later.
+  ansible.builtin.assert:
+    that:
+      - agent_state_bots_dir is not match('/')
+      - "'..' not in agent_state_bots_dir.split('/')"
+      - agent_state_bots_dir.split('/') | difference(['', '.']) | length > 0
+    fail_msg: "agent_state_bots_dir '{{ agent_state_bots_dir }}' must be a directory relative to the state root with no '..'."
+    quiet: true
+  when: agent_state_bot_records_dir | default('') | length > 0 and agent_state_bots_dir is defined
+
 - name: HARD GATE — the age recipient is a PUBLIC key
   # The private half starts AGE-SECRET-KEY-; pasting it here would put the decryption key in
   # inventory and on the guest, which is exactly what encrypting to a recipient is meant to avoid.

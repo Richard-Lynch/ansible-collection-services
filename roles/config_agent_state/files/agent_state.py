@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -211,7 +212,25 @@ def excluded(rel: str, patterns: list[str]) -> bool:
     return False
 
 
+def left_out(rel: str, patterns: list[str]) -> bool:
+    """Is the DIRECTORY rel, or everything in it, excluded?"""
+    return excluded(rel + "/x", patterns) or excluded(rel, patterns)
+
+
+def unreadable(e: OSError) -> None:
+    """os.walk's onerror. By default it skips what it cannot list, and the archive would silently
+    lack it. A directory deleted since its parent was listed has nothing left to archive."""
+    if not isinstance(e, FileNotFoundError):
+        raise Refused(f"cannot read {e.filename}: {e.strerror}")
+
+
 # --------------------------------------------------------------------------- sqlite
+def read_only(path: Path) -> str:
+    """The SQLite URI for a path. Quoted: the agent chooses file names, and a "?" or "%" in one
+    would otherwise change which file is opened, and how."""
+    return f"file:{quote(os.fsencode(path))}?mode=ro"
+
+
 def open_files() -> dict[int, tuple[int, int]]:
     """Each descriptor this process holds -> (device, inode) of the file behind it."""
     held = {}
@@ -220,6 +239,54 @@ def open_files() -> dict[int, tuple[int, int]]:
             st = os.fstat(fd)
             held[fd] = (st.st_dev, st.st_ino)
     return held
+
+
+@contextlib.contextmanager
+def acting_as_owner(db: Path, st: os.stat_result):
+    """Act as the database's owner while SQLite opens files, when this is root and it can.
+
+    SQLite creates a missing -wal and -shm and only then gives them the database's owner. When ROOT
+    creates them, the agent opening the database in between finds files it cannot write, and its
+    write fails ("attempt to write a readonly database"). It also means that a link swapped in
+    leads nowhere the owner could not go. Where the owner cannot reach the path on this host (a
+    container may be its only way in), root opens it as before."""
+    if os.geteuid() != 0 or st.st_uid == 0:
+        yield
+        return
+    gid = os.getegid()
+    try:
+        os.setegid(st.st_gid)
+        os.seteuid(st.st_uid)
+        reach = os.access(db, os.R_OK | os.W_OK, effective_ids=True)
+        if not (reach and os.access(db.parent, os.W_OK | os.X_OK, effective_ids=True)):
+            os.seteuid(0)
+        yield
+    finally:
+        os.seteuid(0)
+        os.setegid(gid)
+
+
+@contextlib.contextmanager
+def never_blocked(db: Path):
+    """Opening a FIFO waits for a writer, for ever, and the agent can swap one in after any check.
+    So while SQLite opens files, a thread is that writer: the open ends, and the checks refuse."""
+    done = threading.Event()
+
+    def release() -> None:
+        while not done.wait(1):
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                with contextlib.suppress(OSError):
+                    path = f"{db}{suffix}"
+                    if stat.S_ISFIFO(os.stat(path).st_mode):
+                        os.close(os.open(path, os.O_RDWR | os.O_NONBLOCK))
+
+    t = threading.Thread(target=release, daemon=True)
+    t.start()
+    try:
+        yield
+    finally:
+        done.set()
+        t.join()
 
 
 def sqlite_snapshot(root: Path, rel: str, dst: Path) -> dict:
@@ -231,28 +298,36 @@ def sqlite_snapshot(root: Path, rel: str, dst: Path) -> dict:
     SQLite opens by NAME and follows links, and the agent can swap a directory or the file for a
     link after any check. So the directory is reached by an fd walk, and what SQLite really opened
     must be the files in THAT directory: checked before the first read, and again once the first
-    read has opened the -wal and -shm.
+    read has opened the -wal and -shm. This DETECTS a swap and keeps what it led to out of the
+    archive. It does not prevent one: SQLite may by then have opened, or created, sidecars there.
     """
     dst.parent.mkdir(parents=True, exist_ok=True)
     parent, name = os.path.split(rel)
     with confined_io.dir_at(root, parent) as pfd:
         before = open_files()
 
-        def prove() -> None:
-            ours = set()
+        def ours() -> set[tuple[int, int]]:
+            found = set()
             for n in (name, name + "-wal", name + "-shm", name + "-journal"):
                 with contextlib.suppress(FileNotFoundError):
                     st = os.stat(n, dir_fd=pfd, follow_symlinks=False)
-                    ours.add((st.st_dev, st.st_ino))
+                    if not stat.S_ISREG(st.st_mode):  # a FIFO, say
+                        raise Refused(f"{os.path.join(parent, n)} is not a regular file")
+                    found.add((st.st_dev, st.st_ino))
+            return found
+
+        def prove() -> None:
             opened = {f for fd, f in open_files().items() if before.get(fd) != f}
-            if not opened or not opened <= ours:
+            if not opened or not opened <= ours():
                 raise Refused(f"{rel} was replaced while it was being opened")
 
-        # Quoted: the agent chooses file names, and a "?" in one would add URI parameters.
-        s = sqlite3.connect(f"file:{quote(os.fsencode(root / rel))}?mode=ro", uri=True)
+        owner = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+        with never_blocked(root / rel), acting_as_owner(root / rel, owner):
+            s = sqlite3.connect(read_only(root / rel), uri=True)
         try:
             prove()
-            s.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            with never_blocked(root / rel), acting_as_owner(root / rel, owner):
+                s.execute("SELECT count(*) FROM sqlite_master").fetchone()
             prove()
             d = sqlite3.connect(dst)
             try:
@@ -265,7 +340,7 @@ def sqlite_snapshot(root: Path, rel: str, dst: Path) -> dict:
 
 
 def sqlite_facts(path: Path) -> dict:
-    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    c = sqlite3.connect(read_only(path), uri=True)
     try:
         res = [r[0] for r in c.execute("PRAGMA integrity_check")]
         tables = {}
@@ -333,6 +408,7 @@ def recorded_bots(
     archive without it would look complete."""
     if not records:
         return {}
+    bots_dir = "/".join(confined_io.parts(bots_dir))  # relative, not empty, no '..'
     try:
         os.lstat(records)
     except FileNotFoundError:
@@ -357,9 +433,14 @@ def recorded_bots(
     finally:
         os.close(fd)
     found: dict[str, tuple[int, int]] = {}
+    try:
+        os.lstat(root / bots_dir)
+    except FileNotFoundError:
+        if "made" in states.values():
+            raise Refused(f"{bots_dir} is gone, but {records} holds bots that were made") from None
+        return found
     if not states:
         return found
-    bots_dir = "/".join(confined_io.parts(bots_dir))
     with confined_io.dir_at(root, bots_dir) as bfd:
         for bot, state in states.items():
             rel = f"{bots_dir}/{bot}"
@@ -374,20 +455,23 @@ def recorded_bots(
                 continue
             if not stat.S_ISDIR(st.st_mode):
                 raise Refused(f"{rel} is a recorded bot but not a real directory")
-            if excluded(rel, exclude) or excluded(rel + "/x", exclude):
+            if left_out(rel, exclude):
                 raise Refused(f"{rel} is a recorded bot, but an --exclude pattern leaves it out")
             found[rel] = (st.st_dev, st.st_ino)
     return found
 
 
 def bot_databases(root: Path, bot: str, exclude: list[str]) -> list[str]:
-    """Every database under a recorded bot's directory. A LINK named like one is listed too, so
-    that taking it refuses: skipping it would leave the bot's database out of the archive."""
-    links: list[str] = []
-    files = [str(p.relative_to(root)) for p in walk_files(root, bot, links)]
-    return sorted(
-        r for r in files + links if UNDECLARED_DB_RE.search(r) and not excluded(r, exclude)
-    )
+    """Everything NAMED like a database under a recorded bot's directory, real directories aside
+    (those are walked). A link, a FIFO or the like is listed too, so that taking it refuses:
+    skipping it would leave the bot's database out of the archive."""
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root / bot, onerror=unreadable):
+        rd = Path(dirpath).relative_to(root)
+        links = [d for d in dirnames if (root / rd / d).is_symlink()]
+        found += [str(rd / n) for n in filenames + links if UNDECLARED_DB_RE.search(n)]
+        dirnames[:] = [d for d in dirnames if not left_out(str(rd / d), exclude)]
+    return sorted(r for r in found if not excluded(r, exclude))
 
 
 def cmd_backup(a) -> None:
@@ -419,7 +503,8 @@ def cmd_backup(a) -> None:
         for rel in sqlite_rel:
             src = confined(root, rel)
             if not src.is_file():
-                raise Refused(f"declared sqlite file is missing: {rel}")
+                why = "is not a regular file" if src.exists() else "is missing"
+                raise Refused(f"declared sqlite file {why}: {rel}")
             try:
                 facts = sqlite_snapshot(root, rel, stage / rel)
             except sqlite3.Error as e:
@@ -435,14 +520,9 @@ def cmd_backup(a) -> None:
         skipped_links: list[str] = []
         tar_path = Path(tmp) / "state.tar"
         with tarfile.open(tar_path, "w") as tf:
-            for dirpath, dirnames, filenames in os.walk(root):
+            for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable):
                 rd = Path(dirpath).relative_to(root)
-                dirnames[:] = sorted(
-                    d
-                    for d in dirnames
-                    if not excluded(str(rd / d) + "/x", a.exclude)
-                    and not excluded(str(rd / d), a.exclude)
-                )
+                dirnames[:] = sorted(d for d in dirnames if not left_out(str(rd / d), a.exclude))
                 # os.walk lists a symlinked directory in dirnames without descending; it is not
                 # archived at all (no entry, nothing dereferenced). Record it.
                 for d in list(dirnames):
