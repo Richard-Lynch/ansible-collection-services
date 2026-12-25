@@ -33,7 +33,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -249,44 +248,30 @@ def acting_as_owner(db: Path, st: os.stat_result):
     creates them, the agent opening the database in between finds files it cannot write, and its
     write fails ("attempt to write a readonly database"). It also means that a link swapped in
     leads nowhere the owner could not go. Where the owner cannot reach the path on this host (a
-    container may be its only way in), root opens it as before."""
+    container may be its only way in), or cannot use a sidecar that is there already, root opens
+    it as before."""
     if os.geteuid() != 0 or st.st_uid == 0:
         yield
         return
-    gid = os.getegid()
+    gid, usable = os.getegid(), True
+    for suffix in ("-wal", "-shm", "-journal"):
+        # One stat, not "exists" and then "may I": the agent creates and removes these all the time,
+        # and root must not step in because one went in between.
+        with contextlib.suppress(FileNotFoundError):
+            side = os.stat(f"{db}{suffix}")
+            shift = 6 if side.st_uid == st.st_uid else 3 if side.st_gid == st.st_gid else 0
+            usable = usable and side.st_mode >> shift & 6 == 6
     try:
         os.setegid(st.st_gid)
         os.seteuid(st.st_uid)
-        reach = os.access(db, os.R_OK | os.W_OK, effective_ids=True)
-        if not (reach and os.access(db.parent, os.W_OK | os.X_OK, effective_ids=True)):
+        usable = usable and os.access(db, os.R_OK | os.W_OK, effective_ids=True)
+        usable = usable and os.access(db.parent, os.W_OK | os.X_OK, effective_ids=True)
+        if not usable:
             os.seteuid(0)
         yield
     finally:
         os.seteuid(0)
         os.setegid(gid)
-
-
-@contextlib.contextmanager
-def never_blocked(db: Path):
-    """Opening a FIFO waits for a writer, for ever, and the agent can swap one in after any check.
-    So while SQLite opens files, a thread is that writer: the open ends, and the checks refuse."""
-    done = threading.Event()
-
-    def release() -> None:
-        while not done.wait(1):
-            for suffix in ("", "-wal", "-shm", "-journal"):
-                with contextlib.suppress(OSError):
-                    path = f"{db}{suffix}"
-                    if stat.S_ISFIFO(os.stat(path).st_mode):
-                        os.close(os.open(path, os.O_RDWR | os.O_NONBLOCK))
-
-    t = threading.Thread(target=release, daemon=True)
-    t.start()
-    try:
-        yield
-    finally:
-        done.set()
-        t.join()
 
 
 def sqlite_snapshot(root: Path, rel: str, dst: Path) -> dict:
@@ -322,11 +307,11 @@ def sqlite_snapshot(root: Path, rel: str, dst: Path) -> dict:
                 raise Refused(f"{rel} was replaced while it was being opened")
 
         owner = os.stat(name, dir_fd=pfd, follow_symlinks=False)
-        with never_blocked(root / rel), acting_as_owner(root / rel, owner):
+        with acting_as_owner(root / rel, owner):
             s = sqlite3.connect(read_only(root / rel), uri=True)
         try:
             prove()
-            with never_blocked(root / rel), acting_as_owner(root / rel, owner):
+            with acting_as_owner(root / rel, owner):
                 s.execute("SELECT count(*) FROM sqlite_master").fetchone()
             prove()
             d = sqlite3.connect(dst)

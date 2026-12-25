@@ -7,3 +7,16 @@ Type=oneshot
 ExecStart={{ agent_state_install_dir }}/{{ item.job }}.sh
 Nice=10
 IOSchedulingClass=idle
+{% if item.what == 'backup' %}
+# SQLite opens by name, and opening a FIFO swapped in for a database would block for ever.
+TimeoutStartSec=1h
+# The backup stages a plaintext copy in its temporary directory, and cannot remove it when it is
+# killed. So systemd empties this one, which only root can read, after every run however it ends;
+# and before one, for what a power cut left. Not PrivateTmp: where a container does not allow mount
+# namespaces systemd ignores that without an error, and the copy stays in /tmp.
+CacheDirectory=agent-state-backup
+CacheDirectoryMode=0700
+Environment=TMPDIR=/var/cache/agent-state-backup
+ExecStartPre=/usr/bin/find /var/cache/agent-state-backup -mindepth 1 -delete
+ExecStopPost=/usr/bin/find /var/cache/agent-state-backup -mindepth 1 -delete
+{% endif %}

@@ -16,6 +16,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -518,19 +519,6 @@ class OddEntries(Base):
                 (home / name).unlink()
         self.taken()
 
-    def test_a_fifo_swapped_in_as_sqlite_opens_it_does_not_block(self):
-        home, real = self.bot("one"), sqlite3.connect
-        db = home / "state.db"
-
-        def connect(database, *a, **kw):
-            if str(database).startswith(f"file:{db}"):
-                db.unlink()
-                os.mkfifo(db)
-            return real(database, *a, **kw)
-
-        with mock.patch.object(S.sqlite3, "connect", connect), self.not_for_ever():
-            self.refused("profiles/one/state.db")
-
     def test_an_excluded_database_of_a_recorded_bot_is_left_out(self):
         self.bot("one", dbs=("state.db", "scratch.db"))
         self.assertNotIn("profiles/one/scratch.db", self.taken("--exclude", "scratch.db")["sqlite"])
@@ -600,6 +588,67 @@ class TwoUsers(Base):
         self.assertEqual(self.taken()["sqlite"]["profiles/one/state.db"]["tables"], {"t": 3})
         self.assertEqual((os.geteuid(), os.getegid()), (0, os.getgid()))
         self.assertEqual((home / "state.db").stat().st_uid, self.AGENT)
+
+    def test_a_sidecar_the_owner_cannot_use_leaves_the_opening_to_root(self):
+        self.t.chmod(0o711)
+        home = self.bot("one")
+        write = (
+            "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]);"
+            "c.execute('PRAGMA journal_mode=WAL'); c.execute('INSERT INTO t VALUES (NULL)');"
+            "c.commit(); print('written', flush=True); sys.stdin.read()"
+        )
+        argv = [sys.executable, "-c", write, str(home / "state.db")]
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as writer:
+            self.assertEqual(writer.stdout.readline(), b"written\n")
+            for p in (self.root, *self.root.rglob("*")):
+                os.chown(p, self.AGENT, self.AGENT)
+            for suffix in ("-wal", "-shm"):
+                with self.subTest(suffix):
+                    other = home / f"state.db{suffix}"
+                    os.chown(other, self.AGENT + 1, self.AGENT + 1)
+                    other.chmod(0o600)
+                    S.sqlite_snapshot(self.root, "profiles/one/state.db", self.t / "copy.db")
+                    self.assertEqual(S.sqlite_facts(self.t / "copy.db")["tables"], {"t": 4})
+                    (self.t / "copy.db").unlink()
+                    os.chown(other, self.AGENT, self.AGENT)
+
+
+class Killed(Base):
+    def test_a_killed_run_is_no_success_and_leaves_no_archive_that_counts(self):
+        """As the unit's timeout kills it: SIGTERM to every process, here while age is writing."""
+        tools, metrics = self.t / "tools", self.t / "backup.prom"
+        tools.mkdir()
+        metrics.write_text("the last success\n")
+        (tools / "zstd").write_text('#!/bin/sh\ncp "$5" "$4"\n')
+        (tools / "age").write_text('#!/bin/sh\necho half > "$4"\nexec sleep 60\n')
+        for f in tools.iterdir():
+            f.chmod(0o755)
+        argv = [sys.executable, str(SRC), "backup", "--root", str(self.root)]
+        argv += ["--target", str(self.share), "--recipient", "age1x", "--sqlite", "state.db"]
+        argv += ["--metrics-file", str(metrics)]
+        env = {
+            **os.environ,
+            "PATH": f"{tools}:{os.environ['PATH']}",
+            "TMPDIR": str(self.t),
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "files"),
+        }
+        job = subprocess.Popen(argv, env=env, start_new_session=True)
+        try:
+            end = time.monotonic() + 30
+            while not any(p.stat().st_size for p in self.share.iterdir()):
+                self.assertTrue(job.poll() is None and time.monotonic() < end, "age never ran")
+                time.sleep(0.05)
+        finally:
+            os.killpg(job.pid, signal.SIGTERM)
+        self.assertEqual(job.wait(30), -signal.SIGTERM)
+        self.assertEqual(metrics.read_text(), "the last success\n")
+        self.assertEqual([p.suffix for p in self.share.iterdir()], [".partial"])
+        rc, err, _said = self.main("latest", "--target", str(self.share))
+        self.assertEqual(rc, 2, err)
+        # The staged copy is still there: only the unit removes it, so no other user may read it
+        # until then.
+        (left,) = self.t.glob("agent-state-*")
+        self.assertEqual(stat.S_IMODE(left.stat().st_mode), 0o700)
 
 
 class Restore(Base):

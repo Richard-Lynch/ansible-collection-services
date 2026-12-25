@@ -10,5 +10,5 @@ cd "$(dirname "$0")/.."
 log=$(mktemp)
 sudo "$(command -v python)" -B test_bot_records.py -v TwoUsers 2>&1 | tee "$log"
 ran=$(grep -c '\.\.\. ok$' "$log" || true)
-echo "two-user tests passed: $ran (need 2)"
-[ "$ran" = 2 ] || { echo "::error::a two-user test was skipped"; exit 1; }
+echo "two-user tests passed: $ran (need 3)"
+[ "$ran" = 3 ] || { echo "::error::a two-user test was skipped"; exit 1; }

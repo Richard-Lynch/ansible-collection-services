@@ -24,7 +24,9 @@ before the first read and after it, and refuses if they differ. That **detects**
 it led to out of the archive. It does not prevent one: by then SQLite may have opened the other files,
 or created a `-wal` or `-shm` beside them. SQLite opens a database as the database's owner, which limits
 this to what the owner could do, and lets the agent write to any `-wal` and `-shm` the backup created.
-Where that owner cannot reach the path on the host, root opens it.
+Where that owner cannot reach the path on the host, or cannot use a sidecar that is already there, root
+opens it. A database that root owns and the agent writes through its group is opened by root too, so there
+an agent's write can still fail if it opens the database just as the backup creates a sidecar.
 
 ## Entrypoints
 
@@ -77,6 +79,15 @@ the caller's configuration (inventory); the role has no installation-specific va
    last `agent_state_backup_keep_monthly` months. Only names this role writes for this product are
    ever candidates; the share holds other people's files.
 5. A last-success **timestamp** is written to the textfile collector.
+
+The nightly backup unit is killed after one hour (`TimeoutStartSec`), because a FIFO swapped in just as
+SQLite opens a database would block it for ever. systemd then marks the unit failed (`Result=timeout`),
+and the last-success timestamp keeps its old value. The plaintext copy the backup stages is in
+`/var/cache/agent-state-backup`, which only root can read and which the unit empties after every run,
+killed or not. The share can keep an encrypted `<archive>.partial`, or
+an archive without its manifest: `restore` and `verify` accept neither. Nothing removes a `.partial`.
+The `backup` entrypoint, which takes a backup now, has **no time limit** and stages in the host's `/tmp`,
+in a directory only root can read; if it is killed, that directory stays.
 
 ### Bots another tool made
 
