@@ -20,6 +20,7 @@ Exit codes: 0 ok, 2 refused (bad input / failed validation, nothing changed), 3 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -27,6 +28,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -34,6 +36,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import confined_io  # shipped beside this script (the confined-write module, vendored)
 
@@ -49,6 +52,10 @@ MASK = "***MASKED***"
 # A file shaped like a database that was not declared in --sqlite: it would be copied as a plain
 # file, WAL and all, which is exactly the inconsistent copy the backup API exists to avoid.
 UNDECLARED_DB_RE = re.compile(r"\.(?:db|sqlite|sqlite3)\Z")
+# --bot-records: one file per bot, named after it, holding one of these two words.
+BOT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
+BOT_STATES = ("creating", "made")
+RECORD_OWNER = 0
 
 # Generic secret and PII SHAPES. Estate-specific additions arrive from the caller.
 SCAN_RULES = {
@@ -204,28 +211,121 @@ def excluded(rel: str, patterns: list[str]) -> bool:
     return False
 
 
+def left_out(rel: str, patterns: list[str]) -> bool:
+    """Is the DIRECTORY rel, or everything in it, excluded?"""
+    return excluded(rel + "/x", patterns) or excluded(rel, patterns)
+
+
+def unreadable(e: OSError) -> None:
+    """os.walk's onerror. By default it skips what it cannot list, and the archive would silently
+    lack it. A directory deleted since its parent was listed has nothing left to archive."""
+    if not isinstance(e, FileNotFoundError):
+        raise Refused(f"cannot read {e.filename}: {e.strerror}")
+
+
 # --------------------------------------------------------------------------- sqlite
-def sqlite_snapshot(src: Path, dst: Path) -> dict:
-    """Copy via the online-backup API (WAL pages included), then PROVE the copy.
+def read_only(path: Path) -> str:
+    """The SQLite URI for a path. Quoted: the agent chooses file names, and a "?" or "%" in one
+    would otherwise change which file is opened, and how."""
+    return f"file:{quote(os.fsencode(path))}?mode=ro"
+
+
+def open_files() -> dict[int, tuple[int, int]]:
+    """Each descriptor this process holds -> (device, inode) of the file behind it."""
+    held = {}
+    for fd in map(int, os.listdir("/dev/fd")):
+        with contextlib.suppress(OSError):  # the descriptor the listing itself used is closed
+            st = os.fstat(fd)
+            held[fd] = (st.st_dev, st.st_ino)
+    return held
+
+
+@contextlib.contextmanager
+def acting_as_owner(db: Path, st: os.stat_result):
+    """Act as the database's owner while SQLite opens files, when this is root and it can.
+
+    SQLite creates a missing -wal and -shm and only then gives them the database's owner. When ROOT
+    creates them, the agent opening the database in between finds files it cannot write, and its
+    write fails ("attempt to write a readonly database"). It also means that a link swapped in
+    leads nowhere the owner could not go. Where the owner cannot reach the path on this host (a
+    container may be its only way in), or cannot use a sidecar that is there already, root opens
+    it as before."""
+    if os.geteuid() != 0 or st.st_uid == 0:
+        yield
+        return
+    gid, usable = os.getegid(), True
+    for suffix in ("-wal", "-shm", "-journal"):
+        # One stat, not "exists" and then "may I": the agent creates and removes these all the time,
+        # and root must not step in because one went in between.
+        with contextlib.suppress(FileNotFoundError):
+            side = os.stat(f"{db}{suffix}")
+            shift = 6 if side.st_uid == st.st_uid else 3 if side.st_gid == st.st_gid else 0
+            usable = usable and side.st_mode >> shift & 6 == 6
+    try:
+        os.setegid(st.st_gid)
+        os.seteuid(st.st_uid)
+        usable = usable and os.access(db, os.R_OK | os.W_OK, effective_ids=True)
+        usable = usable and os.access(db.parent, os.W_OK | os.X_OK, effective_ids=True)
+        if not usable:
+            os.seteuid(0)
+        yield
+    finally:
+        os.seteuid(0)
+        os.setegid(gid)
+
+
+def sqlite_snapshot(root: Path, rel: str, dst: Path) -> dict:
+    """Copy root/rel via the online-backup API (WAL pages included), then PROVE the copy.
 
     A `cp` of the .db file alone omits whatever still sits in the -wal; the backup API reads
     through the connection and does not.
+
+    SQLite opens by NAME and follows links, and the agent can swap a directory or the file for a
+    link after any check. So the directory is reached by an fd walk, and what SQLite really opened
+    must be the files in THAT directory: checked before the first read, and again once the first
+    read has opened the -wal and -shm. This DETECTS a swap and keeps what it led to out of the
+    archive. It does not prevent one: SQLite may by then have opened, or created, sidecars there.
     """
     dst.parent.mkdir(parents=True, exist_ok=True)
-    s = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
-    try:
-        d = sqlite3.connect(dst)
+    parent, name = os.path.split(rel)
+    with confined_io.dir_at(root, parent) as pfd:
+        before = open_files()
+
+        def ours() -> set[tuple[int, int]]:
+            found = set()
+            for n in (name, name + "-wal", name + "-shm", name + "-journal"):
+                with contextlib.suppress(FileNotFoundError):
+                    st = os.stat(n, dir_fd=pfd, follow_symlinks=False)
+                    if not stat.S_ISREG(st.st_mode):  # a FIFO, say
+                        raise Refused(f"{os.path.join(parent, n)} is not a regular file")
+                    found.add((st.st_dev, st.st_ino))
+            return found
+
+        def prove() -> None:
+            opened = {f for fd, f in open_files().items() if before.get(fd) != f}
+            if not opened or not opened <= ours():
+                raise Refused(f"{rel} was replaced while it was being opened")
+
+        owner = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+        with acting_as_owner(root / rel, owner):
+            s = sqlite3.connect(read_only(root / rel), uri=True)
         try:
-            s.backup(d)
+            prove()
+            with acting_as_owner(root / rel, owner):
+                s.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            prove()
+            d = sqlite3.connect(dst)
+            try:
+                s.backup(d)
+            finally:
+                d.close()
         finally:
-            d.close()
-    finally:
-        s.close()
+            s.close()
     return sqlite_facts(dst)
 
 
 def sqlite_facts(path: Path) -> dict:
-    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    c = sqlite3.connect(read_only(path), uri=True)
     try:
         res = [r[0] for r in c.execute("PRAGMA integrity_check")]
         tables = {}
@@ -282,6 +382,83 @@ def keep_owner(src: Path, dst: Path) -> None:
         os.chmod(dst, st.st_mode & 0o7777)
 
 
+def recorded_bots(
+    records: str, root: Path, bots_dir: str, exclude: list[str]
+) -> dict[str, tuple[int, int]]:
+    """The bots another tool made and recorded: {directory under root: (device, inode)}.
+
+    The records say whose databases may be archived undeclared, so they count only if nobody but
+    root can have written them; anything else refuses. No records directory means no such bots.
+    A bot still ``creating`` may not exist yet; one that is ``made`` and gone refuses, because an
+    archive without it would look complete."""
+    if not records:
+        return {}
+    bots_dir = "/".join(confined_io.parts(bots_dir))  # relative, not empty, no '..'
+    try:
+        os.lstat(records)
+    except FileNotFoundError:
+        return {}
+    states = {}
+    fd = confined_io.open_anchor(records, owner=RECORD_OWNER, private=True)
+    try:
+        for bot in sorted(os.listdir(fd)):
+            shown = f"bot record {records}/{bot}"
+            if not BOT_RE.match(bot):
+                raise Refused(f"{shown!r}: not a bot's name")
+            try:
+                rfd = confined_io.open_file(fd, bot, file_owners=[RECORD_OWNER])
+            except (Refused, OSError) as e:
+                raise Refused(f"{shown}: {e}") from None
+            with os.fdopen(rfd, "rb") as fh:
+                if os.fstat(rfd).st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+                    raise Refused(f"{shown}: group/other-writable")
+                states[bot] = fh.read(64).decode("utf-8", "replace").strip()
+            if states[bot] not in BOT_STATES:
+                raise Refused(f"{shown}: holds neither of {BOT_STATES}")
+    finally:
+        os.close(fd)
+    found: dict[str, tuple[int, int]] = {}
+    try:
+        os.lstat(root / bots_dir)
+    except FileNotFoundError:
+        if "made" in states.values():
+            raise Refused(f"{bots_dir} is gone, but {records} holds bots that were made") from None
+        return found
+    if not states:
+        return found
+    with confined_io.dir_at(root, bots_dir) as bfd:
+        for bot, state in states.items():
+            rel = f"{bots_dir}/{bot}"
+            try:
+                st = os.stat(bot, dir_fd=bfd, follow_symlinks=False)
+            except FileNotFoundError:
+                if state == "made":
+                    raise Refused(
+                        f"{rel} is gone, but {records}/{bot} says it was made. Restore the bot, or "
+                        "remove its record if it was deleted on purpose."
+                    ) from None
+                continue
+            if not stat.S_ISDIR(st.st_mode):
+                raise Refused(f"{rel} is a recorded bot but not a real directory")
+            if left_out(rel, exclude):
+                raise Refused(f"{rel} is a recorded bot, but an --exclude pattern leaves it out")
+            found[rel] = (st.st_dev, st.st_ino)
+    return found
+
+
+def bot_databases(root: Path, bot: str, exclude: list[str]) -> list[str]:
+    """Everything NAMED like a database under a recorded bot's directory, real directories aside
+    (those are walked). A link, a FIFO or the like is listed too, so that taking it refuses:
+    skipping it would leave the bot's database out of the archive."""
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root / bot, onerror=unreadable):
+        rd = Path(dirpath).relative_to(root)
+        links = [d for d in dirnames if (root / rd / d).is_symlink()]
+        found += [str(rd / n) for n in filenames + links if UNDECLARED_DB_RE.search(n)]
+        dirnames[:] = [d for d in dirnames if not left_out(str(rd / d), exclude)]
+    return sorted(r for r in found if not excluded(r, exclude))
+
+
 def cmd_backup(a) -> None:
     age, zstd = need("age"), need("zstd")
     if not LABEL_RE.match(a.label):
@@ -304,12 +481,17 @@ def cmd_backup(a) -> None:
         stage.mkdir()
         sqlite_info: dict[str, dict] = {}
         skip_live = set()
+        # Before the walk, so that a bot's database appearing later is an undeclared one there.
+        bots = recorded_bots(a.bot_records, root, a.bots_dir, a.exclude)
+        for bot in bots:
+            sqlite_rel += [r for r in bot_databases(root, bot, a.exclude) if r not in sqlite_rel]
         for rel in sqlite_rel:
             src = confined(root, rel)
             if not src.is_file():
-                raise Refused(f"declared sqlite file is missing: {rel}")
+                why = "is not a regular file" if src.exists() else "is missing"
+                raise Refused(f"declared sqlite file {why}: {rel}")
             try:
-                facts = sqlite_snapshot(src, stage / rel)
+                facts = sqlite_snapshot(root, rel, stage / rel)
             except sqlite3.Error as e:
                 raise Refused(f"sqlite could not read {rel}: {e}") from e
             if facts["integrity"] != "ok":
@@ -323,14 +505,9 @@ def cmd_backup(a) -> None:
         skipped_links: list[str] = []
         tar_path = Path(tmp) / "state.tar"
         with tarfile.open(tar_path, "w") as tf:
-            for dirpath, dirnames, filenames in os.walk(root):
+            for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable):
                 rd = Path(dirpath).relative_to(root)
-                dirnames[:] = sorted(
-                    d
-                    for d in dirnames
-                    if not excluded(str(rd / d) + "/x", a.exclude)
-                    and not excluded(str(rd / d), a.exclude)
-                )
+                dirnames[:] = sorted(d for d in dirnames if not left_out(str(rd / d), a.exclude))
                 # os.walk lists a symlinked directory in dirnames without descending; it is not
                 # archived at all (no entry, nothing dereferenced). Record it.
                 for d in list(dirnames):
@@ -378,6 +555,8 @@ def cmd_backup(a) -> None:
                 tf.add(stage / rel, arcname=rel, recursive=False)
                 st = stage / rel
                 files.append({"path": rel, "size": st.stat().st_size, "sha256": sha256_file(st)})
+        if recorded_bots(a.bot_records, root, a.bots_dir, a.exclude) != bots:
+            raise Refused("a recorded bot was created, removed or replaced during the backup")
 
         zst = Path(tmp) / "state.tar.zst"
         r = run([zstd, "-q", "-T0", "-o", str(zst), str(tar_path)])
@@ -890,6 +1069,8 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--label", default="nightly")
     b.add_argument("--sqlite", action="append", default=[])
     b.add_argument("--exclude", action="append", default=[])
+    b.add_argument("--bot-records", default="")
+    b.add_argument("--bots-dir", default="profiles")
     b.add_argument("--keep", type=int, default=14)
     b.add_argument("--keep-monthly", type=int, default=12)
     b.add_argument("--metrics-file")

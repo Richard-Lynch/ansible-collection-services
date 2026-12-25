@@ -18,7 +18,15 @@ run by the molecule scenario on real files exactly as it runs on the host.
 The script runs as root over a tree the agent can write. Every read, rewrite and restore-write of a
 file in that tree is an fd walk with `O_NOFOLLOW` at every component (`files/confined_io.py`,
 installed beside the script), so a directory the agent swaps for a link after the walk listed it
-redirects nothing.
+redirects nothing. A database is different, because SQLite opens by name and follows links. The backup
+compares the files SQLite really opened (database, `-wal`, `-shm`) with those in the walked directory,
+before the first read and after it, and refuses if they differ. That **detects** a swap and keeps what
+it led to out of the archive. It does not prevent one: by then SQLite may have opened the other files,
+or created a `-wal` or `-shm` beside them. SQLite opens a database as the database's owner, which limits
+this to what the owner could do, and lets the agent write to any `-wal` and `-shm` the backup created.
+Where that owner cannot reach the path on the host, or cannot use a sidecar that is already there, root
+opens it. A database that root owns and the agent writes through its group is opened by root too, so there
+an agent's write can still fail if it opens the database just as the backup creates a sidecar.
 
 ## Entrypoints
 
@@ -59,7 +67,9 @@ the caller's configuration (inventory); the role has no installation-specific va
    `PRAGMA integrity_check`ed. A database that fails the check **refuses the backup** and leaves no
    archive. A plain file copy of a live WAL-mode database silently loses whatever is still in the
    `-wal`, and a busy agent's `state.db` routinely has pages pending there.
-2. The rest of the tree is tarred minus `agent_state_backup_exclude` (caches, logs, sandboxes,
+   So are the databases of [bots another tool made](#bots-another-tool-made).
+2. A directory that cannot be read **refuses the backup**, unless it is excluded or was deleted meanwhile.
+   The rest of the tree is tarred minus `agent_state_backup_exclude` (caches, logs, sandboxes,
    browser profiles), `zstd`-compressed, and `age`-encrypted to a **public** recipient. The private
    key stays in the caller's secret store and never lives on the host, so a compromised host can
    write backups and cannot read them.
@@ -69,6 +79,46 @@ the caller's configuration (inventory); the role has no installation-specific va
    last `agent_state_backup_keep_monthly` months. Only names this role writes for this product are
    ever candidates; the share holds other people's files.
 5. A last-success **timestamp** is written to the textfile collector.
+
+The nightly backup unit is killed after one hour (`TimeoutStartSec`), because a FIFO swapped in just as
+SQLite opens a database would block it for ever. systemd then marks the unit failed (`Result=timeout`),
+and the last-success timestamp keeps its old value. The plaintext copy the backup stages is in
+`/var/cache/agent-state-backup`, which only root can read and which the unit empties after every run,
+killed or not. The share can keep an encrypted `<archive>.partial`, or
+an archive without its manifest: `restore` and `verify` accept neither. Nothing removes a `.partial`.
+The `backup` entrypoint, which takes a backup now, has **no time limit** and stages in the host's `/tmp`,
+in a directory only root can read; if it is killed, that directory stays.
+
+### Bots another tool made
+
+When something else creates bots under `agent_state_bots_dir` (default `profiles`), listing their
+databases here would mean a change per bot, and a missed one stops the whole backup. Instead, let that
+tool keep a record and name its directory in `agent_state_bot_records_dir`: one file per bot, named after
+the bot (`[a-z0-9][a-z0-9_-]{0,63}`), holding `creating` or `made`. The backup reads it on every run.
+Every file under a recorded bot whose name ends in `.db`, `.sqlite` or `.sqlite3` (lower case) is found
+then and treated exactly like `agent_state_sqlite_files`, in the archive, the manifest, a restore and the
+drill. Nothing else is relaxed: a database of a bot in neither list still refuses the backup.
+
+| what the backup finds | what it does |
+|---|---|
+| no records directory, or an empty one | no such bots |
+| the directory or a record is a link, not owned by root, or group- or other-writable | refuses |
+| a file whose name no bot can have (a writer's leftover temporary file too), or other content | refuses, naming it |
+| `creating`, and no such bot, or no `agent_state_bots_dir` at all yet | goes on: it does not exist yet |
+| `made`, and no such bot | refuses: the archive would lack a bot that was made. Restore the bot, or remove the record of one deleted on purpose |
+| a bot that appears, goes, or is replaced during the run | refuses; the next run settles it |
+| a database that appears in a recorded bot during the run | refuses, as an undeclared one |
+| a bot's directory is a link, or something named like a database is a link, a FIFO or the like | refuses |
+| any other link below a bot | not followed, and named in `skipped_symlinks`, as everywhere |
+| a bot whose name matches `agent_state_backup_exclude` | refuses, because the archive would leave it out |
+
+What this promises is that **every database found** is in the archive, not that a bot has every one it
+should: nothing lists those. So a bot with a missing database, or with none, is accepted, and a database
+under any other name is copied as an ordinary file. A bot whose deletion had already begun when the
+backup started, and is still going on when it ends, can be archived in part. A swap that is undone
+before the last check is not noticed.
+
+The records decide what may go undeclared, so keep them where the agent cannot write, parents included.
 
 ## What a restore refuses
 
@@ -91,7 +141,7 @@ that case. Excluded paths (`agent_state_backup_exclude`) and SQLite sidecars are
 Directory entries are archived too (mode and owner), so a restore brings back a 0700 directory as
 0700 and owned by the agent's uid, and an empty directory at all. Every file is staged and hashed
 from the staged copy, so a file the agent writes mid-backup cannot leave the manifest describing
-bytes the archive does not hold. A file shaped like a database (`*.db`, `*.sqlite*`) that is not in
+bytes the archive does not hold. A file named like a database (`.db`, `.sqlite`, `.sqlite3`) that is not in
 `agent_state_sqlite_files` makes the backup **refuse**: a plain copy of a live database can omit
 its WAL, and declaring it is one inventory line.
 
@@ -173,6 +223,9 @@ directory (`vars.yml`), not in `/tmp`. `verify` proves:
   is gone from the live tree (moved aside with the previous tree);
 - **the mirror's last-success line survives a blocked run**, and the blocked gauge is 1;
 - **an undeclared `*.db`** refuses the backup, naming the file;
+- **bots another tool made**: one installed nightly wrapper takes a recorded bot, refuses an unrecorded
+  one, and takes it once it is recorded, without being installed again; the archive restores. The rows of the table above are in `tests/test_bot_records.py`. Its
+  two-user tests need root on Linux: `tests/boot/run.sh`, which CI runs;
 - **the drill as the FIRST role call in a play**, with the drill env coming from play vars (the
   host_vars position, below `set_fact`), proves the rendered `drill.env` carries the inventory's
   keys — the double-resolver bug emptied it while every include-`vars:` test stayed green;

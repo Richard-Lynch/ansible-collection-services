@@ -9,6 +9,20 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.14.0] — 2026-12-25
+
+### Added
+
+- `config_agent_state`: `agent_state_bot_records_dir` (default empty: no change) and `agent_state_bots_dir` (default `profiles`). The backup reads, on every run, the records another tool keeps of the bots it made (one root-owned file per bot, holding `creating` or `made`), finds each recorded bot's databases (names ending in `.db`, `.sqlite` or `.sqlite3`) and takes them like `agent_state_sqlite_files`. A bot in neither list still refuses the backup. So do records that anyone but root could have written, a bot that is `made` and gone, and a bot that appears, goes or is replaced during the run.
+
+### Fixed
+
+- `config_agent_state`: SQLite opens by name and follows links, so a link swapped in after the path check could have put another database's content in the archive. The backup now compares the files SQLite opened (the database, its `-wal` and `-shm`) with those in the walked directory and refuses if they differ. This detects a swap and keeps its content out of the archive; it does not stop SQLite from opening the other files first.
+- `config_agent_state`: a root backup opens a database as the database's owner, where that user can reach it and use any sidecar already there. As root, it created a missing `-wal` or `-shm` and only then gave it away, and an agent opening the database in between failed with `attempt to write a readonly database`.
+- `config_agent_state`: file names are quoted in every SQLite URI, so a `?`, `%` or `#` in one no longer names another file.
+- `config_agent_state`: a directory the backup cannot read now refuses it. It was left out silently. A FIFO in place of a database's `-wal`, `-shm` or `-journal` refuses too.
+- `config_agent_state`: the nightly backup unit has a one-hour start timeout and its own staging directory (`/var/cache/agent-state-backup`, emptied after every run), so a run that hangs is killed, shows as failed and leaves no plaintext copy behind.
+
 ## [2.13.0] — 2026-12-19
 
 ### Changed
