@@ -108,7 +108,7 @@ class Base(unittest.TestCase):
         return manifest
 
     def refused(self, *why: str, extra: tuple[str, ...] = (), records: bool = True) -> None:
-        rc, err, _ = self.backup(*extra, records=records)
+        rc, err, _said = self.backup(*extra, records=records)
         self.assertEqual(rc, 2, err)
         for text in why:
             self.assertIn(text, err)
@@ -425,11 +425,11 @@ class Links(Base):
 class Restore(Base):
     def test_a_restore_checks_them_like_the_declared_ones(self):
         self.bot("one")
-        rc, _, said = self.backup()
+        rc, _err, said = self.backup()
         self.assertEqual(rc, 0)
         archive = self.share / said["archive"]
         argv = ["restore", "--archive", str(archive), "--identity", "x", "--root"]
-        rc, err, _ = self.main(*argv, str(self.t / "restored"))
+        rc, err, _said = self.main(*argv, str(self.t / "restored"))
         self.assertEqual((rc, err), (0, ""))
         self.assertEqual(
             S.sqlite_facts(self.t / "restored/profiles/one/state.db")["tables"], {"t": 3}
@@ -438,7 +438,7 @@ class Restore(Base):
         facts = json.loads(m.read_text())
         facts["sqlite"]["profiles/one/state.db"]["tables"]["t"] = 4
         m.write_text(json.dumps(facts))
-        rc, err, _ = self.main(*argv, str(self.t / "again"))
+        rc, err, _said = self.main(*argv, str(self.t / "again"))
         self.assertEqual(rc, 2)
         self.assertIn("row counts differ from manifest: profiles/one/state.db", err)
         self.assertFalse((self.t / "again").exists())
