@@ -710,7 +710,7 @@
           - "'OnCalendar=*-*-* 02:30:00' in (_unit.results[1].content | b64decode)"
           - "('ExecStart=' ~ w ~ '/install/backup-nightly.sh') in (_unit.results[2].content | b64decode)"
           - (_pub.stdout | trim) in (_unit.results[3].content | b64decode)
-          - "(_unit.results[2].content | b64decode).splitlines() | intersect(['TimeoutStartSec=1h', 'CacheDirectory=agent-state-backup', 'CacheDirectoryMode=0700', 'Environment=TMPDIR=/var/cache/agent-state-backup', 'ExecStopPost=/usr/bin/find /var/cache/agent-state-backup -mindepth 1 -delete']) | length == 5"
+          - "(_unit.results[2].content | b64decode).splitlines() | intersect(['TimeoutStartSec=1h', 'CacheDirectory=agent-state-backup', 'CacheDirectoryMode=0700', 'ExecStart=' ~ w ~ '/install/backup-nightly.sh --tmpdir /var/cache/agent-state-backup', 'ExecStopPost=/usr/bin/find /var/cache/agent-state-backup -mindepth 1 -delete']) | length == 5"
           - "'TimeoutStartSec' not in (_unit.results[4].content | b64decode)"
         quiet: true
 
