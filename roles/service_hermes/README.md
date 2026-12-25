@@ -171,8 +171,8 @@ and bytecode in the source are never delivered.
 **Managed scope + preflight.** Upstream has no pinned-key list and fails OPEN on
 a missing managed file, so the list is the role's: every tier-C leaf.
 `_managed_gate.yml` builds the document and refuses an empty pin or a secret
-tier-C leaf (the file is world-readable), BEFORE the merge quiesces the stack,
-so a refusal leaves the stack up; a rescue starts the stack again if a later
+tier-C leaf (the file is world-readable), BEFORE the role writes or stops
+anything, so a refusal leaves the stack up; a rescue starts the stack again if a later
 step fails. With `hermes_managed_enforce` on, compose mounts `managed/` and
 `policy/` read-only (directory mounts, so a rename is seen), pins
 `HERMES_MANAGED_DIR`, and makes `policy/preflight-entry.sh` s6's main program:
@@ -180,6 +180,28 @@ step fails. With `hermes_managed_enforce` on, compose mounts `managed/` and
 execs `main-wrapper.sh`. A refusal leaves the gateway down and writes
 `hermes_preflight_ok 0` to `hermes_preflight_textfile_dir` for an alert to read;
 the converge requires a pass newer than the container's start.
+
+**A managed file published elsewhere.** With
+`hermes_managed_published_elsewhere: true` another tool publishes
+`managed/config.yaml`, whole, and its first line is
+`# locked layer; do not edit; sha256 of everything below this line: <64 hex digits>`.
+The role still owns the directories, the mounts, the container and the
+preflight. It no longer builds or writes the file, deletes
+`policy/managed.sha256`, and lists the managed leaves in `owned-keys.json` by
+name and tier only. The preflight checks such a file against its own first line,
+and still requires every listed name to be in it.
+
+| Installed file          | Option off              | Option on                                    |
+| ----------------------- | ----------------------- | -------------------------------------------- |
+| none                    | the role writes it      | accepted; a start is refused until published |
+| the role's              | the role updates it     | refused                                      |
+| published elsewhere     | refused                 | left as it is; every listed name must be in it |
+
+A refusal comes before the role writes or stops anything. The write itself looks
+again on the guest, right before the rename, so a converge that paused after its
+gates cannot replace a file published in the meantime. To hand the file over:
+converge with the option off, publish the same settings with the other tool,
+then turn the option on. A new name is published first and declared here second.
 
 **The preflight parses with the consumer's grammar.** The image has no PyYAML,
 so in the container the script imports Hermes' own `hermes_yaml` for the managed
@@ -502,6 +524,11 @@ declared one.
 ```sh
 cd roles/service_hermes && molecule test
 ```
+
+`tests/boot/run.sh` runs the managed file's two writers, in each order and with
+a converge paused after its gates, through the role's own tasks. It needs no
+container either, only the collection's dependencies on
+`ANSIBLE_COLLECTIONS_PATH`.
 
 **Coverage is PARTIAL, honestly.** The scenario needs no Docker daemon: it
 proves the templates render and that the owned-leaf merge, the pin gate, the

@@ -340,6 +340,7 @@ roles/service_hermes/tasks/_managed_gate.yml
 roles/service_hermes/tasks/_managed_scope.yml
 roles/service_hermes/tasks/_models_gate.yml
 roles/service_hermes/tasks/_models_readback.yml
+roles/service_hermes/tasks/_owned_leaves.yml
 roles/service_hermes/tasks/_pin_gate.yml
 roles/service_hermes/tasks/_pre_tool_call_combine.yml
 roles/service_hermes/tasks/_quiesce_stack.yml
@@ -353,6 +354,8 @@ roles/service_hermes/templates/hermes-health-textfile.service.j2
 roles/service_hermes/templates/hermes-health-textfile.timer.j2
 roles/service_hermes/templates/hermes-kanban-notify.service.j2
 roles/service_hermes/templates/hermes-kanban-notify.timer.j2
+roles/service_hermes/tests/boot/run.sh
+roles/service_hermes/tests/boot/test_managed_handover.py
 roles/service_hosting/README.md
 roles/service_hosting/defaults/assert_merged.yml
 roles/service_hosting/defaults/assert_target.yml

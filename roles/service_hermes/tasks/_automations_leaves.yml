@@ -6,7 +6,7 @@
 # managed scope, so `hermes config set` refuses them from inside and the preflight refuses a
 # container whose pinned copy was altered.
 #
-# Included by _config_merge.yml before the owned set is assembled. Pure: reads options, sets facts.
+# Included by _owned_leaves.yml before the owned set is assembled. Pure: reads options, sets facts.
 
 - name: HARD GATE - the webhook listener needs a long global secret
   ansible.builtin.assert:

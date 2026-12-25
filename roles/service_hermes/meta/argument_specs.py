@@ -643,6 +643,17 @@ argument_specs = ArgumentSpecs(
                         "not start unless the preflight passes. Off stages the files only.",
                     ],
                 ),
+                "hermes_managed_published_elsewhere": OptionSpec(
+                    type="bool",
+                    required=False,
+                    default=False,
+                    description=[
+                        "Another tool publishes managed/config.yaml, with a checksum of the rest",
+                        "as its first line. The role then neither writes that file nor records its",
+                        "sha256, and lists the managed leaves by name only. It refuses, before any",
+                        "write, an installed file that does not belong to the side named here.",
+                    ],
+                ),
                 "hermes_raw_read_prefixes": OptionSpec(
                     type="list",
                     elements="str",

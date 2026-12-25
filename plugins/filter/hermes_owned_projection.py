@@ -267,18 +267,20 @@ def hermes_config_leaves(doc: Any, secret_names: Any = None, tier: str = "B") ->
     return out
 
 
-def hermes_owned_keys_document(owned: Any) -> list[dict]:
+def hermes_owned_keys_document(owned: Any, managed_values: bool = True) -> list[dict]:
     """The public face of the owned set, for owned-keys.json: sorted, and secret values omitted.
 
     Everything that reads the file (a probe, a settings service, a console) learns key,
     tier and bounds from here, so a leaf cannot be 'managed' in one place and free in another.
+    With `managed_values` false a managed-layer tier-C leaf is listed by name and tier only, because
+    the managed file is published elsewhere and is the one home of its value.
     """
     out = []
     for leaf in _validate(owned):
         entry = {"key": ".".join(leaf["_segs"]), "tier": leaf["tier"]}
         if leaf.get("secret"):
             entry["secret"] = True
-        else:
+        elif managed_values or leaf["tier"] != "C" or leaf.get("layer") == "user":
             entry["value"] = leaf["value"]
         if leaf.get("allowed"):
             entry["allowed"] = leaf["allowed"]

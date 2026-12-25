@@ -397,7 +397,7 @@ class NoEnvironmentOverride(unittest.TestCase):
     def test_planted_pythonpath_cannot_load_a_fake_module(self):
         # Run as REGISTERED: the isolated interpreter ignores PYTHONPATH, so the protected write is
         # still blocked. Registered as a bare `env python3` script, the fake json.py answers allow.
-        argv = registered_argv("_config_merge.yml", "hermes_policy_hook.py")
+        argv = registered_argv("_owned_leaves.yml", "hermes_policy_hook.py")
         p = subprocess.run(
             argv + ["--owned", OWNED_PATH, "--data-root", DATA],
             input=json.dumps(call("write_file", path=f"{DATA}/.env", content="X=1")),
@@ -409,7 +409,7 @@ class NoEnvironmentOverride(unittest.TestCase):
         self.assertEqual(p.returncode, 2, (argv, p.stdout, p.stderr))
 
     def test_near_miss_an_unrelated_variable_changes_nothing(self):
-        argv = registered_argv("_config_merge.yml", "hermes_policy_hook.py")
+        argv = registered_argv("_owned_leaves.yml", "hermes_policy_hook.py")
         p = subprocess.run(
             argv + ["--owned", OWNED_PATH, "--data-root", DATA],
             input=json.dumps(call("write_file", path=f"{DATA}/workspace/n.md", content="hi")),

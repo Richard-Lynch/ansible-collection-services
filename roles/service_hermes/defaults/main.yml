@@ -281,6 +281,12 @@ hermes_uid__default: 10000
 # not start unless the preflight passes. Off stages the files only.
 hermes_managed_enforce__default: false
 
+# Another tool publishes managed/config.yaml, with a checksum of the rest
+# as its first line. The role then neither writes that file nor records its
+# sha256, and lists the managed leaves by name only. It refuses, before any
+# write, an installed file that does not belong to the side named here.
+hermes_managed_published_elsewhere__default: false
+
 # Config key prefixes the pinned Hermes image reads RAW from config.yaml,
 # bypassing the managed overlay (v0.22.5: agent/skill_utils, pm/plugins_state,
 # tools/website_policy). A tier-C leaf under one must be declared

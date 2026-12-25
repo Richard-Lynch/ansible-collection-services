@@ -289,3 +289,17 @@ def test_seed_mapping_value_and_bad_shape_are_refused():
         hermes_owned_projection({}, [], [], [{"key": "dashboard", "value": {"theme": "x"}}])
     with pytest.raises(AnsibleFilterError, match="needs 'key' and 'value'"):
         hermes_owned_projection({}, [], [], [{"key": "dashboard.theme"}])
+
+
+def test_owned_keys_document_without_managed_values_lists_those_leaves_by_name_only():
+    owned = [
+        {"key": "approvals.mode", "value": "smart", "tier": "C"},
+        {"key": "sessions.auto_prune", "value": True, "tier": "B"},
+        {"key": "skills.external_dirs", "value": ["/x"], "tier": "C", "layer": "user"},
+    ]
+    with_values = hermes_owned_keys_document(owned)
+    assert [e["value"] for e in with_values] == ["smart", True, ["/x"]]
+    assert hermes_owned_keys_document(owned, managed_values=False) == [
+        {"key": "approvals.mode", "tier": "C"},
+        *with_values[1:],
+    ]
