@@ -191,6 +191,27 @@ _O = {
             "file copy, then integrity-checked. A live database copied as a file loses its WAL.",
         ],
     ),
+    "agent_state_bot_records_dir": OptionSpec(
+        type="str",
+        default="",
+        pattern=r"^(/.*)?$",
+        description=[
+            "Absolute path of a directory in which another tool records the bots it made: one file",
+            "per bot, named after it, holding ``creating`` or ``made``. The backup reads it on every",
+            "run and takes each such bot's databases, whatever they are, as if they were in",
+            "agent_state_sqlite_files. It must sit outside the agent's reach; the directory and",
+            "every file must be root-owned, not a link and not group- or other-writable, or the",
+            "backup refuses. A directory that does not exist means no such bots. Empty means off.",
+        ],
+    ),
+    "agent_state_bots_dir": OptionSpec(
+        type="str",
+        default="profiles",
+        description=[
+            "Directory (relative to the root) the recorded bots live in, one directory per bot.",
+            "Read only with agent_state_bot_records_dir.",
+        ],
+    ),
     "agent_state_enable_timers": OptionSpec(
         type="bool",
         default=True,
@@ -442,6 +463,8 @@ _BACKUP_OPT = [
     "agent_state_backup_keep_monthly",
     "agent_state_backup_exclude",
     "agent_state_sqlite_files",
+    "agent_state_bot_records_dir",
+    "agent_state_bots_dir",
 ]
 
 argument_specs = ArgumentSpecs(

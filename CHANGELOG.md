@@ -9,6 +9,16 @@ All notable changes to this collection are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the collection
 uses [Semantic Versioning](https://semver.org/).
 
+## [2.14.0] — 2026-12-25
+
+### Added
+
+- `config_agent_state`: `agent_state_bot_records_dir` (default empty: no change) and `agent_state_bots_dir` (default `profiles`). The backup reads, on every run, the records another tool keeps of the bots it made (one root-owned file per bot, holding `creating` or `made`), finds each recorded bot's databases and takes them like `agent_state_sqlite_files`. A bot in neither list still refuses the backup. So do records that anyone but root could have written, a bot that is `made` and gone, and a bot that appears, goes or is replaced during the run.
+
+### Fixed
+
+- `config_agent_state`: the backup now proves that the files SQLite opened (the database, its `-wal` and `-shm`) are the ones in the checked directory. SQLite opens by name and follows links, so a link swapped in after the path check could have put another file's content in the archive. File names are also quoted in the SQLite URI.
+
 ## [2.13.0] — 2026-12-19
 
 ### Changed

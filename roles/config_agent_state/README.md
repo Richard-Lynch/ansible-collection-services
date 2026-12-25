@@ -18,7 +18,8 @@ run by the molecule scenario on real files exactly as it runs on the host.
 The script runs as root over a tree the agent can write. Every read, rewrite and restore-write of a
 file in that tree is an fd walk with `O_NOFOLLOW` at every component (`files/confined_io.py`,
 installed beside the script), so a directory the agent swaps for a link after the walk listed it
-redirects nothing.
+redirects nothing. SQLite opens by name, so for a database the backup checks what SQLite really opened
+(database, `-wal`, `-shm`) against the walked directory, before the first read and after it.
 
 ## Entrypoints
 
@@ -59,6 +60,7 @@ the caller's configuration (inventory); the role has no installation-specific va
    `PRAGMA integrity_check`ed. A database that fails the check **refuses the backup** and leaves no
    archive. A plain file copy of a live WAL-mode database silently loses whatever is still in the
    `-wal`, and a busy agent's `state.db` routinely has pages pending there.
+   So are the databases of [bots another tool made](#bots-another-tool-made).
 2. The rest of the tree is tarred minus `agent_state_backup_exclude` (caches, logs, sandboxes,
    browser profiles), `zstd`-compressed, and `age`-encrypted to a **public** recipient. The private
    key stays in the caller's secret store and never lives on the host, so a compromised host can
@@ -69,6 +71,35 @@ the caller's configuration (inventory); the role has no installation-specific va
    last `agent_state_backup_keep_monthly` months. Only names this role writes for this product are
    ever candidates; the share holds other people's files.
 5. A last-success **timestamp** is written to the textfile collector.
+
+### Bots another tool made
+
+When something else creates bots under `agent_state_bots_dir` (default `profiles`), listing their
+databases here would mean a change per bot, and a missed one stops the whole backup. Instead, let that
+tool keep a record and name its directory in `agent_state_bot_records_dir`: one file per bot, named after
+the bot (`[a-z0-9][a-z0-9_-]{0,63}`), holding `creating` or `made`. The backup reads it on every run.
+Each recorded bot's `*.db` and `*.sqlite*` files are found then and treated exactly like
+`agent_state_sqlite_files`, in the archive, the manifest, a restore and the drill. Nothing else is
+relaxed: a database of a bot in neither list still refuses the backup.
+
+| what the backup finds | what it does |
+|---|---|
+| no records directory, or an empty one | no such bots |
+| the directory or a record is a link, not owned by root, or group- or other-writable | refuses |
+| a file whose name no bot can have (a writer's leftover temporary file too), or other content | refuses, naming it |
+| `creating`, and no such bot | goes on: it does not exist yet |
+| `made`, and no such bot | refuses: an archive without it would look complete. Restore the bot, or remove the record of one deleted on purpose |
+| a bot that appears, goes, or is replaced during the run | refuses; the next run settles it |
+| a database that appears in a recorded bot during the run | refuses, as an undeclared one |
+| a bot's directory, or a database in it, is a link | refuses |
+| any other link below a bot | not followed, and named in `skipped_symlinks`, as everywhere |
+| a bot whose name matches `agent_state_backup_exclude` | refuses, because the archive would leave it out |
+
+Two limits. A bot whose deletion had already begun when the backup started, and is still going on when
+it ends, can be archived in part. A bot's directory that exists without any database is accepted, since
+nothing says which ones it should have.
+
+The records decide what may go undeclared, so keep them where the agent cannot write, parents included.
 
 ## What a restore refuses
 
@@ -173,6 +204,8 @@ directory (`vars.yml`), not in `/tmp`. `verify` proves:
   is gone from the live tree (moved aside with the previous tree);
 - **the mirror's last-success line survives a blocked run**, and the blocked gauge is 1;
 - **an undeclared `*.db`** refuses the backup, naming the file;
+- **bots another tool made**: one installed nightly wrapper takes a recorded bot, refuses an unrecorded
+  one, and takes it once it is recorded, without being installed again; the archive restores. Every row of the table above is in `tests/test_bot_records.py`;
 - **the drill as the FIRST role call in a play**, with the drill env coming from play vars (the
   host_vars position, below `set_fact`), proves the rendered `drill.env` carries the inventory's
   keys — the double-resolver bug emptied it while every include-`vars:` test stayed green;

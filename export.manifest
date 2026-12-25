@@ -70,6 +70,7 @@ roles/config_agent_state/molecule/default/_refusal_case.yml
 roles/config_agent_state/molecule/default/_ring_one.yml
 roles/config_agent_state/molecule/default/_scratch_gate.yml
 roles/config_agent_state/molecule/default/_verify_fails.yml
+roles/config_agent_state/molecule/default/as_owner.py
 roles/config_agent_state/molecule/default/cleanup.yml
 roles/config_agent_state/molecule/default/converge.yml
 roles/config_agent_state/molecule/default/make_fixture.py
@@ -100,6 +101,7 @@ roles/config_agent_state/templates/job.service.j2
 roles/config_agent_state/templates/job.sh.j2
 roles/config_agent_state/templates/job.timer.j2
 roles/config_agent_state/templates/quiet-start.overlay.yml.j2
+roles/config_agent_state/tests/test_bot_records.py
 roles/config_agent_state/tests/test_confinement.py
 roles/config_hermes_learning/README.md
 roles/config_hermes_learning/defaults/main.yml

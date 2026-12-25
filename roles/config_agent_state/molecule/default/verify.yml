@@ -919,6 +919,131 @@
         that: [not _drill_ok.stat.exists]
         quiet: true
 
+    # ------------------------------------------------------------------ 10b. bots another tool made
+    - name: Share and records for them
+      ansible.builtin.file:
+        path: "{{ w }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: [share_bots, bot-records]
+
+    - name: The first bot's record
+      ansible.builtin.copy:
+        dest: "{{ w }}/bot-records/first"
+        content: "made\n"
+        mode: "0600"
+
+    - name: An interpreter that takes this scenario's user for the records' owner
+      ansible.builtin.copy:
+        dest: "{{ w }}/as_owner"
+        content: "#!{{ ansible_playbook_python }}\n{{ lookup('ansible.builtin.file', 'as_owner.py') }}\n"
+        mode: "0755"
+
+    - name: Install with a records directory
+      ansible.builtin.include_role:
+        name: config_agent_state
+      vars:
+        <<: *as_common
+        agent_state_python: "{{ w }}/as_owner"
+        agent_state_install_dir: "{{ w }}/install-bots"
+        agent_state_unit_dir: "{{ w }}/units-bots"
+        agent_state_root: "{{ w }}/src_bots"
+        agent_state_backup_target: "{{ w }}/share_bots"
+        agent_state_backup_recipient: "{{ _pub.stdout | trim }}"
+        agent_state_deploy_key: "{{ lookup('ansible.builtin.file', w ~ '/keys/deploy') }}"
+        agent_state_bot_records_dir: "{{ w }}/bot-records"
+
+    - name: The nightly wrapper takes the bot it was never told about
+      ansible.builtin.command:
+        argv: ["{{ w }}/install-bots/backup-nightly.sh", --label, first]
+      register: _bots_first
+      changed_when: true
+
+    - name: A second bot appears, with no record yet
+      ansible.builtin.copy:
+        src: "{{ w }}/src_later/"
+        dest: "{{ w }}/src_bots/profiles/second/"
+        remote_src: true
+        mode: preserve
+
+    - name: The same wrapper refuses it
+      ansible.builtin.command:
+        argv: ["{{ w }}/install-bots/backup-nightly.sh", --label, stranger]
+      register: _bots_stranger
+      failed_when: false
+      changed_when: false
+
+    - name: Its record
+      ansible.builtin.copy:
+        dest: "{{ w }}/bot-records/second"
+        content: "creating\n"
+        mode: "0600"
+
+    - name: The same wrapper, not installed again, now takes it
+      ansible.builtin.command:
+        argv: ["{{ w }}/install-bots/backup-nightly.sh", --label, second]
+      register: _bots_second
+      changed_when: true
+
+    - name: Everything on that share
+      ansible.builtin.find:
+        paths: "{{ w }}/share_bots"
+        patterns: "*.tar.zst.age"
+      register: _bots_share
+
+    - name: The second archive's manifest
+      ansible.builtin.slurp:
+        src: "{{ w }}/share_bots/{{ (_bots_second.stdout_lines[-1] | from_json).archive }}.manifest.json"
+      register: _bots_manifest
+
+    - name: HARD GATE — recorded bots are in the archive, the unrecorded one refused it
+      vars:
+        _one: [profiles/first/cron/deliveries.db, profiles/first/state.db, state.db]
+        _two: [profiles/second/cron/deliveries.db, profiles/second/state.db]
+      ansible.builtin.assert:
+        that:
+          - ((_bots_first.stdout_lines[-1] | from_json).sqlite | list | sort) == _one
+          - _bots_stranger.rc == 2
+          - "'profiles/second/' in _bots_stranger.stderr"
+          - "'not declared' in _bots_stranger.stderr"
+          - ((_bots_manifest.content | b64decode | from_json).sqlite | list | sort) == ((_one + _two) | sort)
+          - _bots_share.matched == 2
+        fail_msg: >-
+          first={{ _bots_first.stdout }} stranger rc={{ _bots_stranger.rc }} {{ _bots_stranger.stderr }}
+          second={{ _bots_second.stdout }} archives={{ _bots_share.matched }}
+        quiet: true
+
+    - name: A restore of it, through the role
+      ansible.builtin.include_role:
+        name: config_agent_state
+        tasks_from: restore
+      vars:
+        <<: *as_common
+        agent_state_root: "{{ w }}/restored_bots"
+        agent_state_backup_target: "{{ w }}/share_bots"
+        agent_state_required_paths: [profiles/second/cron/deliveries.db]
+        agent_state_restore_confirm: true
+        agent_state_restore_scope: runtime
+        agent_state_restore_from: "{{ (_bots_second.stdout_lines[-1] | from_json).archive }}"
+        agent_state_restore_identity: "{{ lookup('ansible.builtin.file', w ~ '/keys/age.txt') }}"
+
+    # The restore compared each database's row counts with the manifest; the copy's header differs.
+    - name: The restored bots hold the same files, and equal ones where they are not databases
+      ansible.builtin.command:
+        argv: [diff, -r, -x, "*.db", "{{ w }}/src_bots/profiles", "{{ w }}/restored_bots/profiles"]
+      changed_when: false
+
+    - name: Which wrappers name a records directory
+      ansible.builtin.command:
+        argv: [grep, -l, -e, "--bot-records", "{{ w }}/install/backup-nightly.sh", "{{ w }}/install-bots/backup-nightly.sh"]
+      register: _bots_wrappers
+      changed_when: false
+
+    - name: HARD GATE — only the one that was given one (a caller that sets nothing sees no change)
+      ansible.builtin.assert:
+        that: _bots_wrappers.stdout_lines == [w ~ '/install-bots/backup-nightly.sh']
+        quiet: true
+
     # ------------------------------------------------------------------ 11. verify entrypoint
     - name: verify passes on a fresh backup
       ansible.builtin.include_role:

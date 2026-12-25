@@ -32,6 +32,14 @@
     quiet: true
   when: agent_state_backup_label is defined
 
+- name: "GUARD (generated) — agent_state_bot_records_dir must be matching '^(/.*)?$'"
+  ansible.builtin.assert:
+    that:
+      - "agent_state_bot_records_dir | default('') is match('^(/.*)?$')"
+    fail_msg: "agent_state_bot_records_dir violates a constraint declared in meta/argument_specs.py: must be matching '^(/.*)?$'. Got: {{ agent_state_bot_records_dir | default('(unset)') }}"
+    quiet: true
+  when: agent_state_bot_records_dir is defined
+
 - name: "GUARD (generated) — agent_state_drill_port must be >= 1024; <= 65535"
   ansible.builtin.assert:
     that:

@@ -73,6 +73,21 @@ def main(work: Path) -> None:
     c.commit()
     c.close()
 
+    # A root with a bot that nobody declared, and (for one test) a second one made later.
+    for bot in ("bots/profiles/first", "later"):
+        write(work / f"src_{bot}" / "SOUL.md", "x\n")
+        (work / f"src_{bot}" / "cron").mkdir()
+        for db in ("state.db", "cron/deliveries.db"):
+            c = sqlite3.connect(work / f"src_{bot}" / db)
+            c.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+            c.execute("INSERT INTO t VALUES (7)")
+            c.commit()
+            c.close()
+    c = sqlite3.connect(work / "src_bots" / "state.db")
+    c.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+    c.commit()
+    c.close()
+
     # A genuinely corrupt database: valid header, stomped interior pages.
     bad = work / "src_corrupt"
     write(bad / "SOUL.md", "x\n")

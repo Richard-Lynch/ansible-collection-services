@@ -20,7 +20,9 @@
           '--keep-monthly', agent_state_backup_keep_monthly | string,
           '--metrics-file', agent_state_textfile_dir ~ '/agent_state_' ~ agent_state_product ~ '_backup.prom']
          + (['--sqlite'] | product(agent_state_sqlite_files) | list | flatten)
-         + (['--exclude'] | product(agent_state_backup_exclude) | list | flatten) }}
+         + (['--exclude'] | product(agent_state_backup_exclude) | list | flatten)
+         + (['--bot-records', agent_state_bot_records_dir, '--bots-dir', agent_state_bots_dir]
+            if agent_state_bot_records_dir | length > 0 else []) }}
   # The backup's own options (label, keep, keep_monthly) are declared only on the `backup`/`main`
   # entrypoints. The `mirror` entrypoint reaches this file with the inventory's target and
   # recipient defined and those three NOT, so without the third condition a first-ever mirror run
